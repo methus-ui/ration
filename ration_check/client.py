@@ -14,6 +14,13 @@ via site-health: DNS/TCP fine, scripted GET 404). The client therefore
 Chrome impersonation when available (TLS/HTTP2 fingerprint), falling
 back to plain ``requests`` otherwise.
 
+Confirmed on a user's PC (Dec 2026): even (1)+(2)+(3) still got HTTP
+404 on every URL variant while a real browser on the same PC worked.
+So when every HTTP variant 404s, ``auto`` transport falls back to a
+real Chromium window via Playwright (``ration_check.browser_client``)
+and drives the same form there. ``EPOS_TRANSPORT=http|browser|auto``
+(or the ``transport=`` constructor argument) selects the behaviour.
+
 Captcha handling strategies:
   * ``text``   - submit a fixed/auto text (some deployments do not
                  strictly validate). Default try: ``1234``.
@@ -213,15 +220,48 @@ def _has_lxml() -> bool:
 class EposClient:
     """One session against SRC_Trans_Int (one captcha flow at a time)."""
 
-    def __init__(self, base_url: str | None = None, timeout: float = 30.0):
+    def __init__(self, base_url: str | None = None, timeout: float = 30.0,
+                 transport: str | None = None):
         self.base_url = base_url or os.environ.get("EPOS_URL", DEFAULT_URL)
         self.timeout = timeout
+        # auto (default): HTTP first, real-browser fallback on HTTP 404.
+        # http: scripted requests only. browser: Chromium from the start.
+        mode = (transport or os.environ.get("EPOS_TRANSPORT", "auto") or "auto")
+        self.transport_mode = mode.strip().lower()
+        if self.transport_mode not in ("auto", "http", "browser"):
+            self.transport_mode = "auto"
+        self.transport = "http"  # becomes "browser" if Chromium takes over
         self.session = make_session()
         self.session.headers.update(BROWSER_HEADERS)
         self.form: FormInfo | None = None
         self.form_url: str | None = None  # URL variant that actually worked
         self._verify_fallback_warned = False
         self._bootstrapped = False
+        self._browser = None  # BrowserEposClient once fallback/forced mode engages
+
+    # -- real-browser fallback -------------------------------------------
+    def _make_browser_client(self):
+        from .browser_client import BrowserEposClient
+
+        return BrowserEposClient(base_url=self.base_url, timeout=self.timeout)
+
+    def _open_via_browser(self) -> FormInfo:
+        if self._browser is None:
+            self._browser = self._make_browser_client()
+        form = self._browser.open_form()
+        self.transport = "browser"
+        self.form = form
+        self.form_url = self._browser.form_url or self.form_url
+        return form
+
+    def close(self) -> None:
+        """Release the Chromium window if the browser transport engaged."""
+        if self._browser is not None:
+            try:
+                self._browser.close()
+            except Exception:
+                pass
+            self._browser = None
 
     # -- low level request with govt-SSL fallback -----------------------
     def _unreachable(self, exc: Exception) -> EposError:
@@ -233,6 +273,8 @@ class EposClient:
                 "connection has been closed (EOF)",
                 "EOF occurred in violation",
                 "TLS/SSL connection has been closed",
+                "SSL_ERROR_SYSCALL",
+                "curl: (35)",
             )
         )
         if tls_closed:
@@ -296,11 +338,9 @@ class EposClient:
                 f"The portal returned HTTP 404 to this software for {resp.url}, even "
                 "though the same URL opens fine in a real browser. That means NIC is "
                 "treating our scripted request differently from a browser. The software "
-                "already visits the homepage first (session cookies), sends full Chrome "
-                "headers, and uses Chrome TLS impersonation when curl-cffi is installed "
-                "(pip install -r requirements.txt). If you still see this: run "
-                "Check NIC Site Health and send its Copy-report text — next step would "
-                "be driving a real Chromium browser. "
+                "already tries a real Chromium window automatically in this case "
+                "(Playwright, installed by ./run.sh) — if you still see this, run "
+                "Check NIC Site Health and send its Copy-report text. "
                 f"(Server said: {snippet})"
             )
         if resp.status_code >= 400:
@@ -335,6 +375,10 @@ class EposClient:
             pass
 
     def open_form(self) -> FormInfo:
+        if self._browser is not None:
+            return self._open_via_browser()
+        if self.transport_mode == "browser":
+            return self._open_via_browser()
         self._bootstrap_homepage()
         last_resp = None
         from urllib.parse import urlparse
@@ -342,18 +386,42 @@ class EposClient:
         parsed = urlparse(self.base_url)
         home = f"{parsed.scheme}://{parsed.netloc}/" if parsed.netloc else None
         for candidate in self._candidate_urls():
-            resp = self._request(
-                "GET", candidate, headers={"Referer": home} if home else {}
-            )
+            try:
+                resp = self._request(
+                    "GET", candidate, headers={"Referer": home} if home else {}
+                )
+            except EposError:
+                # Later variants (e.g. plain http) can time out after
+                # earlier https variants already answered 404 — that must
+                # not abort the real-browser fallback below. But if no
+                # variant has answered at all, fail fast as unreachable.
+                if last_resp is not None:
+                    continue
+                raise
             if resp.status_code < 400:
                 self.form_url = resp.url or candidate
                 self.form = discover_form(resp.text, self.form_url)
                 return self.form
             last_resp = resp
+        # Every HTTP variant 404'd (confirmed PC behaviour: same URL
+        # works in a real browser). Fall back to driving real Chromium.
+        if (self.transport_mode == "auto" and last_resp is not None
+                and last_resp.status_code == 404):
+            try:
+                return self._open_via_browser()
+            except EposError as browser_exc:
+                raise EposError(
+                    f"HTTP requests to the portal form returned 404, and the "
+                    f"automatic real-browser (Chromium) fallback also failed: "
+                    f"{browser_exc} Run Check NIC Site Health and send its "
+                    f"Copy-report text."
+                ) from browser_exc
         self._ensure_ok(last_resp)  # raises with guidance (404-aware)
         raise EposError("Could not open the portal form.")  # unreachable
 
     def fetch_captcha(self) -> CaptchaChallenge:
+        if self._browser is not None:
+            return self._browser.fetch_captcha()
         if self.form is None:
             self.open_form()
         url = self.form.captcha_img_url
@@ -375,6 +443,8 @@ class EposClient:
         status is 'ok', 'captcha_failed' or 'not_found'. On
         'captcha_failed' call fetch_captcha() again for a fresh image.
         """
+        if self._browser is not None:
+            return self._browser.submit(rc_number, captcha_text)
         if self.form is None:
             self.open_form()
         data = dict(self.form.fields)

@@ -12,5 +12,19 @@ if [ ! -d .venv ]; then
   python3 -m venv .venv
 fi
 .venv/bin/pip install -q -r requirements.txt
+# Real-browser fallback (portal 404s scripted HTTP): download Chromium
+# once. Skipped if a system Chrome/Chromium already exists.
+if [ ! -f .venv/.playwright-browser-ok ]; then
+  if [ -x /usr/bin/google-chrome ] || [ -x /usr/bin/chromium ] || [ -x /usr/bin/chromium-browser ]; then
+    touch .venv/.playwright-browser-ok
+  else
+    echo "Installing Playwright Chromium (one-time download - please wait a few minutes)..."
+    if .venv/bin/python -m playwright install chromium; then
+      touch .venv/.playwright-browser-ok
+    else
+      echo "WARNING: Chromium download failed (no internet to browser CDN?). HTTP mode still runs; retry later with: .venv/bin/python -m playwright install chromium"
+    fi
+  fi
+fi
 echo "Open http://localhost:5000 in your browser"
 exec .venv/bin/python app.py

@@ -54,6 +54,16 @@ def _placeholder(rc: str, verdict: str, label: str, summary: str, source="live")
     return result
 
 
+def _close_client(client) -> None:
+    """Release a real-browser window if this client's transport engaged it."""
+    close = getattr(client, "close", None)
+    if callable(close):
+        try:
+            close()
+        except Exception:
+            pass
+
+
 def _register_job(mode: str, queue: list[str], source_rows: dict | None = None) -> str:
     job_id = uuid.uuid4().hex
     JOBS[job_id] = {
@@ -88,6 +98,8 @@ def _run_job_thread(job_id: str, solver: str, captcha_text: str) -> None:
     except Exception as exc:  # noqa: BLE001 - never strand the job in 'running'
         job["status"] = "error"
         job["error"] = f"{exc.__class__.__name__}: {exc}"
+    finally:
+        _close_client(job.get("client"))
 
 
 def _job_payload(job: dict, job_id: str) -> dict:
@@ -105,6 +117,7 @@ def _job_payload(job: dict, job_id: str) -> dict:
 def _advance(job: dict):
     """Move to the next RC: return dict with next captcha or done flag."""
     if job["index"] >= len(job["queue"]):
+        _close_client(job.get("client"))
         return {"done": True, "results": job["results"]}
     rc = job["queue"][job["index"]]
     job["attempts"] = 0
@@ -176,7 +189,8 @@ def _probe_hint(exc: Exception | None, detail: str) -> tuple[str, str]:
     """
     text = f"{exc.__class__.__name__}: {exc}" if exc is not None else detail
     if any(m in text for m in ("SSLZeroReturnError", "connection has been closed (EOF)",
-                               "EOF occurred in violation", "TLS/SSL connection has been closed")):
+                               "EOF occurred in violation", "TLS/SSL connection has been closed",
+                               "SSL_ERROR_SYSCALL", "SSLError", "curl: (35)")):
         return "blocked_or_hosted", (
             "This usually means the network running this app blocks NIC/government sites "
             "(hosted previews do this). If you are seeing this on the hosted preview, download "
@@ -195,11 +209,12 @@ def _probe_hint(exc: Exception | None, detail: str) -> tuple[str, str]:
         )
     if detail == "HTTP 404":
         return "not_found_path", (
-            "The NIC server answered but returned 404 (page path not found) for "
-            "SRC_Trans_Int. Test the exact URL in your browser tab: "
-            "Fastest ground truth: open https://epos.jk.gov.in/ in your browser, go to Reports -> Beneficiary Details, and copy the exact address-bar URL — "
-            "the portal path may have changed; send a screenshot of the address bar + "
-            "page. If the browser opens the form, copy its exact URL and send it over."
+            "This quick probe uses scripted HTTP, which NIC answers with 404 "
+            "on this portal even though a real browser opens the same URL fine. "
+            "That is expected — the actual checking automatically switches to a "
+            "real Chromium browser window in that case. Press 🏥 Check NIC Site "
+            "Health for the step-by-step proof (look for the 'Real browser' step), "
+            "or just load 1 test number and press Start."
         )
     if detail.startswith("HTTP 5"):
         return "portal_server_error", (

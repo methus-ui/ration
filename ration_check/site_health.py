@@ -20,6 +20,8 @@ from urllib.parse import urlparse
 
 import requests
 
+from .browser_client import INSTALL_HINT as BROWSER_INSTALL_HINT
+from .browser_client import BrowserEposClient, browser_available
 from .client import BROWSER_HEADERS, DEFAULT_URL, candidate_urls, discover_form, make_session
 
 _candidates = candidate_urls
@@ -35,12 +37,15 @@ def _step(name, status, detail, started):
 
 
 def check_site_health(base_url: str | None = None, timeout: float = 10.0,
-                      _get=None, _resolve=None, _connect=None) -> dict:
+                      _get=None, _resolve=None, _connect=None,
+                      _browser_factory=None) -> dict:
     # Browser-like session (homepage cookies + Chrome headers/TLS):
     # plain scripted requests 404 where a real browser succeeds.
     _session = make_session() if _get is None else None
     if _session is not None:
         _session.headers.update(BROWSER_HEADERS)
+    http_transport = ("injected-fake" if _session is None
+                      else f"{type(_session).__module__}.{type(_session).__name__}")
     _bootstrapped = {"done": False}
 
     def _default_get(url, timeout=None, headers=None, **kw):
@@ -151,8 +156,57 @@ def check_site_health(base_url: str | None = None, timeout: float = 10.0,
             status = "fail" if flags["saw_timeout"] or flags["saw_404"] or flags["saw_5xx"] else "warn"
             steps.append(_step("HTTPS GET portal page", status, detail + ".", started))
 
-    # 4) Form fields + 5) Captcha image ----------------------------------
+    # 3b) Real browser (Chromium) fallback -------------------------------
+    # Confirmed on a user's PC: HTTP (even curl-cffi Chrome impersonation)
+    # 404s while a real browser works. Prove/disprove that here by opening
+    # the form in actual Chromium and capturing the captcha screenshot.
+    # Skipped when tests inject _get without a factory (no real launches).
+    browser_used = False
+    browser_captcha_size = 0
     captcha_ok = False
+    if form_info is None and not flags["dns_fail"] and not flags["tcp_fail"]:
+        if _browser_factory is not None or _get is None:
+            started_b = time.perf_counter()
+            try:
+                if _browser_factory is not None:
+                    bclient = _browser_factory(base_url, max(30.0, timeout))
+                elif browser_available():
+                    bclient = BrowserEposClient(base_url=base_url,
+                                                timeout=max(30.0, timeout))
+                else:
+                    bclient = None
+                    steps.append(_step(
+                        "Real browser (Chromium)", "warn",
+                        f"Not installed on this machine yet — {BROWSER_INSTALL_HINT}",
+                        started_b))
+                if bclient is not None:
+                    try:
+                        bform = bclient.open_form()
+                        burl = getattr(bclient, "form_url", None) or base_url
+                        challenge = bclient.fetch_captcha()
+                        bsize = len(getattr(challenge, "image_bytes", b"") or b"")
+                        form_info = bform
+                        form_url = burl
+                        browser_used = True
+                        browser_captcha_size = bsize
+                        captcha_ok = bsize > 0
+                        steps.append(_step(
+                            "Real browser (Chromium)", "ok",
+                            f"Opened the form in Chromium at {burl}; captcha "
+                            f"image captured ({bsize} bytes) where HTTP failed.",
+                            started_b))
+                    finally:
+                        try:
+                            bclient.close()
+                        except Exception:
+                            pass
+            except Exception as exc:  # noqa: BLE001
+                steps.append(_step(
+                    "Real browser (Chromium)", "fail",
+                    f"Chromium could not open the form ({exc.__class__.__name__}: "
+                    f"{str(exc)[:220]}).", started_b))
+
+    # 4) Form fields + 5) Captcha image ----------------------------------
     if form_info is not None:
         started = time.perf_counter()
         has_rc = bool(form_info.rc_field)
@@ -164,7 +218,11 @@ def check_site_health(base_url: str | None = None, timeout: float = 10.0,
                            f"submit: {form_info.submit_field or '-'}; "
                            f"hidden fields: {len(form_info.fields)}.", started))
         started = time.perf_counter()
-        if form_info.captcha_img_url:
+        if browser_used:
+            steps.append(_step("Captcha image", "ok" if captcha_ok else "fail",
+                               f"Captured as a screenshot inside Chromium "
+                               f"({browser_captcha_size} bytes).", started))
+        elif form_info.captcha_img_url:
             try:
                 resp = get(form_info.captcha_img_url, timeout=timeout,
                            headers={"Referer": form_url})
@@ -187,11 +245,19 @@ def check_site_health(base_url: str | None = None, timeout: float = 10.0,
 
     # Verdict --------------------------------------------------------------
     if form_info is not None and captcha_ok:
-        slow = any(s["ms"] > 5000 for s in steps)
-        verdict, label = "HEALTHY", "Healthy — ready to check cards"
-        guidance = ("Portal, form and captcha all reachable from this machine"
-                    + (" (slow answers — a full-file run may take a while)." if slow else ".")
-                    + " You can run the whole-file check now.")
+        if browser_used:
+            verdict, label = "HEALTHY", "Healthy via real browser — ready to check cards"
+            guidance = ("Scripted HTTP requests are blocked by NIC (404), but a real "
+                        "Chromium window opened the form and captcha fine. The checker "
+                        "will automatically use Chromium for every card (slower, and a "
+                        "browser window will open on this PC). Start with the 1 test "
+                        "number, then run the whole-file check.")
+        else:
+            slow = any(s["ms"] > 5000 for s in steps)
+            verdict, label = "HEALTHY", "Healthy — ready to check cards"
+            guidance = ("Portal, form and captcha all reachable from this machine"
+                        + (" (slow answers — a full-file run may take a while)." if slow else ".")
+                        + " You can run the whole-file check now.")
     elif form_info is not None:
         verdict, label = "DEGRADED", "Degraded — form found, captcha problem"
         guidance = ("The search form loads but the captcha image could not be fetched. "
@@ -208,11 +274,11 @@ def check_site_health(base_url: str | None = None, timeout: float = 10.0,
                     "in the browser; retry in a few minutes or on another network.")
     elif flags["saw_404"] and flags["saw_http"]:
         verdict, label = "PATH_NOT_FOUND", "Path not found — portal answered 404"
-        guidance = ("NIC answered but returned 404 for SRC_Trans_Int on every URL variant. "
-                    "Fastest ground truth: open https://epos.jk.gov.in/ in your browser, go to "
-                    "Reports -> Beneficiary Details (RC Details), and copy the exact "
-                    "address-bar URL of the form page — send that URL/screenshot "
-                    "(and the Copy-report text below).")
+        guidance = ("NIC answered 404 to HTTP requests on every URL variant (scripted "
+                    "clients are treated differently from browsers on this portal). "
+                    "See the 'Real browser (Chromium)' step in the report above: if it "
+                    "also failed, make sure Chromium is installed (./run.sh installs it "
+                    "on first run) and send the Copy-report text below.")
     elif flags["saw_ssl"] and not flags["saw_http"]:
         verdict, label = "TLS_BLOCKED", "TLS blocked — connection cut during handshake"
         guidance = ("TCP connects, but the TLS handshake is cut (SSL error on every variant). "
@@ -236,13 +302,16 @@ def check_site_health(base_url: str | None = None, timeout: float = 10.0,
     if (verdict in ("SLOW_OR_UNREACHABLE", "UNREACHABLE") and flags["saw_404"]
             and flags["saw_http"]):
         verdict, label = "PATH_NOT_FOUND", "Path not found — portal answered 404"
-        guidance = ("NIC answered but returned 404 for SRC_Trans_Int on every URL variant. "
-                    "Fastest ground truth: open https://epos.jk.gov.in/ in your browser, go to "
-                    "Reports -> Beneficiary Details (RC Details), and copy the exact "
-                    "address-bar URL of the form page — send that URL/screenshot "
-                    "(and the Copy-report text below).")
+        guidance = ("NIC answered 404 to HTTP requests on every URL variant (scripted "
+                    "clients are treated differently from browsers on this portal). "
+                    "See the 'Real browser (Chromium)' step in the report above: if it "
+                    "also failed, make sure Chromium is installed (./run.sh installs it "
+                    "on first run) and send the Copy-report text below.")
 
-    report_lines = [f"NIC Site Health — {label}", f"URL checked: {form_url or base_url}"]
+    report_lines = [f"NIC Site Health — {label}", f"URL checked: {form_url or base_url}",
+                    f"HTTP transport: {http_transport}"]
+    if browser_used:
+        report_lines.append("Browser transport: Chromium (Playwright, real window)")
     for s in steps:
         icon = {"ok": "OK", "fail": "FAIL", "warn": "WARN", "skip": "SKIP"}[s["status"]]
         report_lines.append(f"[{icon}] {s['name']} ({s['ms']}ms) — {s['detail']}")
@@ -255,6 +324,8 @@ def check_site_health(base_url: str | None = None, timeout: float = 10.0,
         "form_url": form_url,
         "form_found": form_info is not None,
         "captcha_ok": captcha_ok,
+        "browser_used": browser_used,
+        "http_transport": http_transport,
         "steps": steps,
         "report": "\n".join(report_lines),
     }

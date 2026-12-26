@@ -13,3 +13,7 @@ pypdf>=5.0
 openpyxl>=3.1
 # Browser-like TLS/HTTP2 transport (portal 404s plain scripts; used when installed)
 curl-cffi>=0.7
+# Real-browser fallback: portal 404s scripted HTTP (even impersonated),
+# so checking drives actual Chromium when HTTP gets 404. Browser binary
+# is installed by run.sh/run.bat (playwright install chromium).
+playwright>=1.44

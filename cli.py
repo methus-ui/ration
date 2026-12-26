@@ -81,6 +81,9 @@ def main(argv=None) -> int:
     ap.add_argument("--file", help="text/csv file with ration card numbers (one per line)")
     ap.add_argument("--pdf", help="whole PDF index file - RC numbers are extracted from it automatically")
     ap.add_argument("--mode", choices=["manual", "text", "ocr"], default="manual")
+    ap.add_argument("--transport", choices=["auto", "http", "browser"], default="auto",
+                    help="auto: HTTP first, real Chromium fallback on HTTP 404 (default); "
+                         "browser: always drive real Chromium; http: scripted requests only")
     ap.add_argument("--captcha-text", default="1234", help="for --mode text (default 1234)")
     ap.add_argument("--out", default="results.csv", help="result file path (.csv or .xlsx)")
     ap.add_argument("--delay", type=float, default=1.0, help="seconds between portal requests")
@@ -113,21 +116,24 @@ def main(argv=None) -> int:
             print(f"WARNING: manual mode asks you to type a captcha per card ({len(numbers)} cards) - "
                   "consider --mode text or --mode ocr for whole files.")
 
-        client = EposClient()
+        client = EposClient(transport=args.transport)
         rows = []
-        for i, rc in enumerate(numbers, 1):
-            print(f"[{i}/{len(numbers)}] Checking {rc} ...")
-            try:
-                if args.mode == "manual":
-                    row = check_manual(client, rc)
-                else:
-                    row = check_auto(client, rc, args.mode, args.captcha_text)
-            except EposError as exc:
-                print(f"  ERROR: {exc}")
-                row = _placeholder(rc, str(exc))
-            rows.append(row)
-            print(f"  -> {row['verdict_label']}: {row['summary']}")
-            human_delay(args.delay)
+        try:
+            for i, rc in enumerate(numbers, 1):
+                print(f"[{i}/{len(numbers)}] Checking {rc} ...")
+                try:
+                    if args.mode == "manual":
+                        row = check_manual(client, rc)
+                    else:
+                        row = check_auto(client, rc, args.mode, args.captcha_text)
+                except EposError as exc:
+                    print(f"  ERROR: {exc}")
+                    row = _placeholder(rc, str(exc))
+                rows.append(row)
+                print(f"  -> {row['verdict_label']}: {row['summary']}")
+                human_delay(args.delay)
+        finally:
+            client.close()
 
     if args.out.lower().endswith(".xlsx"):
         with open(args.out, "wb") as fh:
