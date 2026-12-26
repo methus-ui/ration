@@ -339,3 +339,30 @@ button, a, summary, .chip { touch-action: manipulation; -webkit-tap-highlight-co
   .chip { min-height: 54px; }
   .result details summary { min-height: 44px; }
 }
+
+/* mobile menu service button + advanced checking loader */
+.mobile-menu-btn {
+  font: inherit; font-weight: 600; font-size: .95rem; color: #dbe7f0;
+  background: transparent; border: 0; border-radius: 9px; padding: 13px 14px;
+  min-height: 48px; display: flex; align-items: center; width: 100%;
+  cursor: pointer; text-align: left;
+}
+.mobile-menu-btn:hover, .mobile-menu-btn:focus { background: rgba(255,255,255,.09); color: #fff; }
+@media (max-width: 880px) { #siteHealthBtn { display: none; } }
+.checking-now { display: flex; gap: 11px; align-items: flex-start; }
+.checking-now .hint { margin-top: 1px; }
+.spinner {
+  flex: 0 0 auto; width: 22px; height: 22px; margin-top: 1px; border-radius: 50%;
+  border: 3px solid #cfe3d8; border-top-color: var(--brand);
+  animation: spin 0.8s linear infinite;
+}
+.spinner[hidden] { display: none !important; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.progress-anim > div {
+  background: linear-gradient(90deg, var(--brand), #2f9e6e, var(--brand));
+  background-size: 200% 100%; animation: progressSlide 1.6s linear infinite;
+}
+@keyframes progressSlide { from { background-position: 0 0; } to { background-position: 200% 0; } }
+@media (prefers-reduced-motion: reduce) {
+  .spinner, .progress-anim > div { animation: none; }
+}

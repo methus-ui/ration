@@ -4,6 +4,7 @@ const els = {
   numbers: $("numbers"), file: $("fileInput"), count: $("countLabel"),
   start: $("startBtn"), exportBtn: $("exportBtn"), exportXlsxBtn: $("exportXlsxBtn"),
   batchWrap: $("batchProgressWrap"), batchBar: $("batchBar"), batchStatus: $("batchStatus"),
+  batchSpinner: $("batchSpinner"),
   inputCard: $("inputCard"),
   error: $("errorBox"), captchaCard: $("captchaCard"), captchaImg: $("captchaImg"),
   captchaInput: $("captchaInput"), captchaBtn: $("captchaBtn"), refreshBtn: $("refreshBtn"),
@@ -82,6 +83,10 @@ if (menuBtn && mobileMenu) {
   const mq = window.matchMedia("(max-width: 1100px)");
   if (mq.addEventListener) mq.addEventListener("change", (e) => { if (!e.matches) setMenu(false); });
 }
+const mobileServiceBtn = $("mobileServiceBtn");
+if (mobileServiceBtn) {
+  mobileServiceBtn.addEventListener("click", () => { setMenu(false); runSiteHealth(); });
+}
 function renderNetBanner(h) {
   const banner = document.getElementById("netBanner");
   if (!banner) return;
@@ -128,9 +133,16 @@ async function runSiteHealth() {
   copyBtn.hidden = true;
   try {
     if (isMobile) {
-      // Mobile: short answer only (reachable / not reachable).
-      const h = await fetch("/api/health?fresh=1").then((r) => r.json()).catch(() => ({}));
-      const reachable = h.epos_reachable === true;
+      // Mobile: short answer only, but judge reachability with the full
+      // browser-aware site-health verdict underneath. The quick HTTP
+      // probe alone is blocked by NIC (404) even when the real browser
+      // - and card checking - works fine, giving a false negative.
+      let reachable = false;
+      try {
+        const resp = await fetch("/api/site-health");
+        const data = await resp.json().catch(() => ({}));
+        reachable = resp.ok && ["HEALTHY", "DEGRADED"].includes(data.verdict);
+      } catch (_) { reachable = false; }
       verdictEl.innerHTML = `<span class="badge ${reachable ? "SUCCESS" : "FAILED"}" style="margin:0">${reachable ? "Service reachable" : "Service not reachable"}</span>`;
       stepsEl.innerHTML = "";
       guidanceEl.textContent = reachable ? "" : "Open this page on PC for full error steps.";
@@ -350,6 +362,7 @@ function showCaptchaStep(data) {
 
 function finishRun(finalResults) {
   if (Array.isArray(finalResults)) results = finalResults;
+  if (els.batchSpinner) els.batchSpinner.hidden = true;
   els.batchWrap.hidden = true;
   els.captchaCard.hidden = true;
   els.progressBar.style.width = "100%";
@@ -363,6 +376,7 @@ function stopPolling() {
 }
 function updateBatch(doneCount, total, status, currentRc) {
   els.batchWrap.hidden = false;
+  if (els.batchSpinner) els.batchSpinner.hidden = false;
   els.resultsCard.hidden = false;
   els.batchBar.style.width = `${total ? (doneCount / total) * 100 : 0}%`;
   let extra = "";
@@ -391,6 +405,7 @@ function startPolling() {
         els.batchWrap.hidden = false;
       } else if (data.status === "error") {
         stopPolling(); setBusy(false);
+        if (els.batchSpinner) els.batchSpinner.hidden = true;
         showError(data.error || "Batch check failed.");
         els.batchStatus.textContent = `Stopped with error after ${data.done_count} of ${data.total} card(s). Download the partial result file if shown.`;
       }

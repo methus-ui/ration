@@ -44,3 +44,16 @@ def test_check_service_button_mobile_short_output():
     assert "Check NIC site health" not in html
     assert "Service not reachable" in js and "Service reachable" in js
     assert 'matchMedia("(max-width: 880px)")' in js
+
+
+def test_mobile_menu_service_button_and_checking_spinner():
+    html = _read("templates/index.html")
+    css = _read("static/style.css")
+    js = _read("static/app.js")
+    assert 'id="mobileServiceBtn"' in html
+    assert ".mobile-menu-btn" in css and "#siteHealthBtn" in css
+    assert '["HEALTHY", "DEGRADED"].includes' in js
+    assert "/api/health?fresh=1" not in js.split("async function runSiteHealth")[1]
+    assert 'id="batchSpinner"' in html
+    assert ".spinner" in css and "progressSlide" in css
+    assert "batchSpinner" in js
