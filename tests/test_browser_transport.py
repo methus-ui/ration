@@ -249,6 +249,9 @@ class _FakePage:
             async def wait_for(self, state=None, timeout=None):
                 pass
 
+            async def fill(self, value):
+                pass
+
         return _Loc()
 
 
@@ -381,6 +384,40 @@ def test_browser_open_form_via_js_click_on_menu_item():
     client._page = JsClickPage(handler)
     form = asyncio.run(client._open_form())
     assert form.rc_field == "ctl00_MainContent_txtRCNo"
+
+
+def test_spa_form_discovery_without_classic_form():
+    import asyncio
+
+    class SpaPage(_FakePage):
+        async def evaluate(self, expr, arg=None):
+            if "querySelectorAll('input')" in expr:
+                return {
+                    "inputs": [{"name": "rcNumber", "id": "rcNumber",
+                                "type": "text", "placeholder": "Ration Card Number",
+                                "label": "RC Number"}],
+                    "selects": [], "buttons": [{"name": "", "id": "", "text": "Search"}],
+                    "imgs": [], "title": "Beneficiary",
+                    "url": "https://epos.jk.gov.in/beneficiary",
+                    "text": "Beneficiary Details",
+                }
+            return []
+
+    def handler(url, page):
+        page.url = url
+        page._html = "<html><body>react spa, no form element</body></html>"
+        return 200, page._html
+
+    client = BrowserEposClient(
+        base_url="https://epos.jk.gov.in/beneficiary", timeout=5, headless=True)
+    client._page = SpaPage(handler)
+    client._page.url = "https://epos.jk.gov.in/beneficiary"
+    client._page._html = "<html><body>react spa, no form element</body></html>"
+    form = asyncio.run(client._try_discover())
+    assert form is not None
+    assert form.rc_field == "rcNumber"
+    assert form.captcha_field == ""
+    assert client._submit_text == "Search"
 
 
 def test_app_build_helper_returns_nonempty_string():

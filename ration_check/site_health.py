@@ -218,7 +218,7 @@ def check_site_health(base_url: str | None = None, timeout: float = 10.0,
                 detail = " ".join(f"{exc.__class__.__name__}: {exc}".split())
                 steps.append(_step(
                     "Real browser (Chromium)", "fail",
-                    f"Chromium could not open the form ({detail[:2500]}). "
+                    f"Chromium could not open the form ({detail[:4000]}). "
                     f"Browser binary: {b_exe or 'Playwright bundled Chromium'}.", started_b))
 
     # 4) Form fields + 5) Captcha image ----------------------------------

@@ -40,6 +40,7 @@ from .client import (
     USER_AGENT,
     CaptchaChallenge,
     EposError,
+    FormInfo,
     candidate_urls,
     discover_form,
 )
@@ -213,8 +214,8 @@ def summarize_attempts(attempts: list[str]) -> str:
         out.append(line)
     if closed:
         out.append(f"({closed} candidate URLs -> TargetClosedError: browser closed)")
-    if len(out) > 12:
-        out = out[:8] + ["..."] + out[-3:]
+    if len(out) > 14:
+        out = out[:10] + ["..."] + out[-3:]
     return " | ".join(out) or "none recorded"
 
 
@@ -222,6 +223,12 @@ def name_selector(field_name: str) -> str:
     """CSS selector for an input by its exact name attribute."""
     escaped = field_name.replace("\\", "\\\\").replace('"', '\\"')
     return f'[name="{escaped}"]'
+
+
+def attr_selector(attr: str, value: str) -> str:
+    """CSS selector for an element by an exact attribute value."""
+    escaped = value.replace("\\", "\\\\").replace('"', '\\"')
+    return f'[{attr}="{escaped}"]'
 
 
 class BrowserEposClient:
@@ -246,6 +253,7 @@ class BrowserEposClient:
         self._net_log: list[str] = []  # response/requestfailed diagnostics
         self.executable: str | None = None  # browser binary actually used
         self._extra_launch_args: list[str] = []  # e.g. DoH host-resolver MAP
+        self._submit_text = ""  # button text when submit has no name/id (SPA)
 
     # -- dedicated loop thread -------------------------------------------
     def _ensure_loop(self) -> asyncio.AbstractEventLoop:
@@ -474,8 +482,97 @@ class BrowserEposClient:
                     f"DNS-over-HTTPS IP {doh_ip} for {host}; also failed: {second}"
                 ) from second
 
-    async def _try_discover(self):
-        """Form at the browser's current page, or None. Sets form/form_url on hit."""
+    async def _spa_scan(self):
+        """Visible controls on a (React/SPA) page that has no classic form."""
+        try:
+            data = await self._page.evaluate("""() => {
+              const vis = e => !!(e.offsetWidth || e.offsetHeight || e.getClientRects().length);
+              const inputs = [...document.querySelectorAll('input')].filter(vis).map(e => ({
+                name: e.name || '', id: e.id || '', type: e.type || 'text',
+                placeholder: e.placeholder || '',
+                label: ((e.closest('label')?.innerText || '') + ' ' +
+                  (e.id ? (document.querySelector('label[for="' + e.id + '"]')?.innerText || '') : '') + ' ' +
+                  (e.parentElement?.innerText || '')).trim().slice(0, 60)
+              }));
+              const selects = [...document.querySelectorAll('select')].filter(vis)
+                .map(e => ({name: e.name || '', id: e.id || ''}));
+              const buttons = [...document.querySelectorAll('button, input[type=submit], input[type=button]')]
+                .filter(vis).map(e => ({name: e.name || '', id: e.id || '',
+                  text: (e.innerText || e.value || '').trim().slice(0, 40)}));
+              const imgs = [...document.querySelectorAll('img')].filter(vis).slice(0, 10)
+                .map(e => (e.getAttribute('src') || '') + '|' + (e.id || '') + '|' + (e.alt || ''));
+              return {inputs, selects, buttons, imgs, title: document.title,
+                      url: location.href,
+                      text: (document.body?.innerText || '').slice(0, 1500)};
+            }""")
+        except Exception:
+            return None
+        return data if isinstance(data, dict) else None
+
+    def _spa_form_from_scan(self, data, url):
+        from urllib.parse import urlparse as _up
+
+        if _up(url).path in ("", "/"):
+            return None  # homepage guard: homepage widgets are not the form
+        def blob(i):
+            return " ".join(str(i.get(k) or "")
+                            for k in ("name", "id", "type", "placeholder", "label")).lower()
+        skip_types = ("hidden", "submit", "button", "checkbox", "radio", "file")
+        rc = None
+        captcha = None
+        for inp in data.get("inputs") or []:
+            b = blob(inp)
+            if (inp.get("type") or "text").lower() in skip_types:
+                continue
+            if captcha is None and "captcha" in b:
+                captcha = inp
+            elif rc is None and any(k in b for k in (
+                    "ration", "rc_no", "rcno", "rc number", "rcnumber", "card")):
+                rc = inp
+        if rc is None and captcha is not None:
+            for inp in data.get("inputs") or []:
+                if inp is not captcha and \
+                        (inp.get("type") or "text").lower() not in skip_types:
+                    rc = inp
+                    break
+        if rc is None:
+            return None
+        submit_btn = None
+        for btn in data.get("buttons") or []:
+            if any(k in (btn.get("text") or "").lower()
+                   for k in ("submit", "search", "show", "view", "get", "find")):
+                submit_btn = btn
+                break
+        if submit_btn is None and (data.get("buttons") or []):
+            submit_btn = data["buttons"][0]
+        form = FormInfo(
+            action_url=url, method="POST",
+            rc_field=rc.get("name") or rc.get("id") or "",
+            captcha_field=(captcha.get("name") or captcha.get("id") or "") if captcha else "",
+            submit_field=(submit_btn.get("name") or submit_btn.get("id") or "") if submit_btn else "",
+            submit_value="",
+        )
+        self._submit_text = ""
+        if submit_btn and not form.submit_field:
+            self._submit_text = submit_btn.get("text") or ""
+        return form
+
+    async def _field_locator(self, field_name):
+        """Locator for a field by name, falling back to id (SPA inputs)."""
+        loc = self._page.locator(name_selector(field_name))
+        try:
+            if await loc.count() > 0:
+                return loc.first
+        except Exception:
+            pass
+        return self._page.locator(attr_selector("id", field_name)).first
+
+    async def _try_discover(self, attempts=None, snapshot=False):
+        """Form at the browser's current page, or None.
+
+        Classic JSP form first; then SPA controls (new SMART-PDS portal
+        pages may have no <form> and no captcha). Sets form/form_url.
+        """
         try:
             html = await self._page.content()
         except Exception:
@@ -484,20 +581,38 @@ class BrowserEposClient:
         try:
             form = discover_form(html, url)
         except EposError:
-            return None
-        if not (form.rc_field or form.captcha_field):
-            return None
-        self.form = form
-        self.form_url = url
-        return form
+            form = None
+        if form is not None and (form.rc_field or form.captcha_field):
+            self.form = form
+            self.form_url = url
+            return form
+        data = await self._spa_scan()
+        if data is not None:
+            form = self._spa_form_from_scan(data, url)
+            if form is not None:
+                self.form = form
+                self.form_url = url
+                if attempts is not None:
+                    attempts.append(
+                        f"SPA form found at {url}: rc={form.rc_field} "
+                        f"captcha={form.captcha_field or '-'} "
+                        f"submit={form.submit_field or self._submit_text or '-'}")
+                return form
+            if snapshot and attempts is not None and any(
+                    data.get(k) for k in ("inputs", "selects", "buttons")):
+                controls = {k: data.get(k) for k in ("inputs", "selects", "buttons")}
+                attempts.append(f"page controls at {url}: {str(controls)[:700]}")
+        return None
 
     async def _goto_and_discover(self, url, attempts: list[str], label: str):
         """Navigate to url and look for the form; record outcome in attempts."""
+        status = None
         try:
-            await self._page.goto(
+            resp = await self._page.goto(
                 url, wait_until="commit", timeout=int(self.timeout * 1000))
+            status = resp.status if resp is not None else None
         except Exception as exc:  # noqa: BLE001
-            form = await self._try_discover()
+            form = await self._try_discover(attempts, snapshot=True)
             if form is not None:
                 attempts.append(f"{label} -> goto raised ({exc.__class__.__name__}) "
                                 f"but form found at {self._page.url}")
@@ -512,11 +627,11 @@ class BrowserEposClient:
             await self._page.wait_for_timeout(600)
         except Exception:
             pass
-        form = await self._try_discover()
+        form = await self._try_discover(attempts, snapshot=True)
         if form is not None:
-            attempts.append(f"{label} -> form opened at {self._page.url}")
+            attempts.append(f"{label} -> form opened (HTTP {status}) at {self._page.url}")
             return form
-        attempts.append(f"{label} -> no form (landed {self._page.url})")
+        attempts.append(f"{label} -> HTTP {status} no form (landed {self._page.url})")
         return None
 
     async def _try_homepage_menu(self, attempts: list[str]):
@@ -595,10 +710,18 @@ class BrowserEposClient:
                 .filter(e => /beneficiary/i.test(e.innerText || '') && (e.innerText || '').trim().length < 80)
                 .slice(0, 8)
                 .map(e => e.tagName + ':' + (e.innerText || '').trim().slice(0, 60));
-              return {title: document.title, url: location.href, anchors: anchors, benef: benef};
+              const matches = [...document.querySelectorAll('a[href]')]
+                .map(a => [a.getAttribute('href') || '', (a.innerText || '').trim().slice(0, 40)])
+                .filter(pair => /benef|src_|trans_int|rc/i.test(pair[0] + ' ' + pair[1]));
+              return {title: document.title, url: location.href, anchors: anchors, benef: benef, matches: matches.slice(0, 30)};
             }""")
             if isinstance(snap, dict):
                 attempts.append("homepage snapshot: " + str(snap)[:900])
+                for pair in snap.get("matches") or []:
+                    try:
+                        snap_links.append((str(pair[0]), str(pair[1])))
+                    except Exception:
+                        continue
                 for pair in snap.get("anchors") or []:
                     try:
                         snap_links.append((str(pair[0]), str(pair[1])))
@@ -631,12 +754,23 @@ class BrowserEposClient:
                 try { walk(await (await fetch(u)).json().catch(() => null)); } catch (e) {}
               }
               return {objs: objs.slice(0, 30),
+                      benefObjs: objs.filter(v => v.some(x => /benef/i.test(x))).slice(0, 10),
                       strs: strs.filter(s => /benef|src_|trans_int|\\.jsp/i.test(s)).slice(0, 30)};
             }""")
         except Exception:
             menus = None
         if isinstance(menus, dict):
             attempts.append("menus API sample: " + str(menus.get("objs") or [])[:500])
+            if menus.get("benefObjs"):
+                attempts.append("menus Beneficiary entries: "
+                                + str(menus["benefObjs"])[:700])
+                for vals in menus["benefObjs"]:
+                    for raw in vals:
+                        if any(k in str(raw).lower() for k in keys):
+                            form = await _follow(_resolve(raw),
+                                                 f"menus Beneficiary value ({raw})")
+                            if form is not None:
+                                return form
             for vals in menus.get("objs") or []:
                 for raw in vals:
                     if any(k in str(raw).lower() for k in keys):
@@ -815,7 +949,7 @@ class BrowserEposClient:
                 let hit = imgs.find(i => /captcha/i.test(
                     (i.getAttribute('src') || '') + ' ' + i.id + ' ' + i.alt));
                 if (!hit && field) {
-                    let el = document.querySelector('[name="' + field + '"]');
+                    let el = document.querySelector('[name="' + field + '"]') || document.getElementById(field);
                     for (let d = 0; d < 6 && el && !hit; d++) {
                         el = el.parentElement;
                         if (el) hit = el.querySelector('img');
@@ -859,15 +993,17 @@ class BrowserEposClient:
         page = self._page
         form = self.form
         if form.rc_field:
-            await page.locator(name_selector(form.rc_field)).first.fill(rc_number)
+            await (await self._field_locator(form.rc_field)).fill(rc_number)
         if form.captcha_field:
-            await page.locator(name_selector(form.captcha_field)).first.fill(captcha_text)
+            await (await self._field_locator(form.captcha_field)).fill(captcha_text)
         # Month/Year selects keep the page's pre-selected values (the
         # current month, as in a normal browser visit).
         submit_loc = None
         if form.submit_field:
-            submit_loc = page.locator(name_selector(form.submit_field)).first
-        else:
+            submit_loc = await self._field_locator(form.submit_field)
+        if submit_loc is None and getattr(self, "_submit_text", ""):
+            submit_loc = page.get_by_text(self._submit_text).first
+        if submit_loc is None:
             submit_loc = page.locator(
                 'input[type="submit"], button[type="submit"]').first
         try:
@@ -886,9 +1022,8 @@ class BrowserEposClient:
         parsed = parse_result_html(html, rc_number_hint=rc_number)
         if parsed.captcha_error:
             try:
-                self.form = discover_form(html, self.form_url or self.base_url)
-                self.form_url = page.url or self.form_url
-            except EposError:
+                await self._try_discover()
+            except Exception:
                 pass
             return "captcha_failed", parsed
         if not parsed.found:
