@@ -100,12 +100,9 @@ def test_render_blueprint_present():
     assert "Blueprint" in guide and "datacenter" in guide
 
 
-def test_free_hosting_files_present():
-    dockerfile = _read("Dockerfile")
-    assert "playwright install --with-deps chromium" in dockerfile
-    assert 'CMD ["python", "app.py"]' in dockerfile
-    compose = _read("docker-compose.yml")
-    assert "restart: unless-stopped" in compose
-    guide = _read("HOSTING_FREE.md")
-    assert "Oracle" in guide and "Always-Free" in guide
-    assert "docker compose up -d --build" in guide
+def test_no_docker_cloud_files_render_only():
+    # Hosting is Render-only: no Dockerfile/compose/Oracle-VM files.
+    for rel in ("Dockerfile", "docker-compose.yml", ".dockerignore",
+                "HOSTING_FREE.md"):
+        assert not os.path.exists(os.path.join(ROOT, rel)), rel
+    assert "render.yaml" and os.path.exists(os.path.join(ROOT, "render.yaml"))
