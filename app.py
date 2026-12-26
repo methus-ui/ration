@@ -165,42 +165,84 @@ def index():
 _PROBE_CACHE: dict = {"at": 0.0, "reachable": False, "detail": ""}
 
 
-def _probe_epos() -> tuple[bool, str]:
-    """Can THIS machine reach the NIC portal right now? (cached 60s)
+def _probe_hint(exc: Exception | None, detail: str) -> tuple[str, str]:
+    """Classify a failed probe into (hint_key, user guidance).
 
-    The hosted preview runs behind an egress firewall that drops
-    epos.jk.gov.in, so the probe fails there while succeeding on the
-    user's PC — the UI uses this to show the right guidance.
+    The hosted preview fails with an SSL EOF (its firewall drops the
+    NIC connection), while a PC usually fails with a timeout because
+    the NIC portal is slow — the guidance must differ, and on a PC it
+    must NOT claim the user is in a preview.
     """
+    text = f"{exc.__class__.__name__}: {exc}" if exc is not None else detail
+    if any(m in text for m in ("SSLZeroReturnError", "connection has been closed (EOF)",
+                               "EOF occurred in violation", "TLS/SSL connection has been closed")):
+        return "blocked_or_hosted", (
+            "This usually means the network running this app blocks NIC/government sites "
+            "(hosted previews do this). If you are seeing this on the hosted preview, download "
+            "the app and run it on your own PC (run.bat on Windows, ./run.sh on Linux). "
+            "If you ARE on your own PC: try another network, or switch off VPN / antivirus "
+            "HTTPS scanning, then press Retry check."
+        )
+    if "Timeout" in text or "timed out" in text.lower():
+        return "slow_or_busy", (
+            "The NIC portal did not respond within 15 seconds — it is often slow or busy, "
+            "especially in daytime. This does not necessarily mean checking will fail: the "
+            "checker itself waits up to 30 seconds per request. Try: open "
+            "https://epos.jk.gov.in/SRC_Trans_Int in your browser tab — if it loads (even "
+            "slowly), press Retry check and then Start. If the browser also times out, wait "
+            "a few minutes and try again, or try another network."
+        )
+    if detail.startswith("HTTP 5"):
+        return "portal_server_error", (
+            "The NIC portal itself returned a server error — it is likely busy/down right "
+            "now. Wait a few minutes and press Retry check."
+        )
+    return "connection_failed", (
+        "This machine could not connect to epos.jk.gov.in. Check your internet/DNS, and "
+        "test the site in your browser: https://epos.jk.gov.in/SRC_Trans_Int — if the "
+        "browser cannot open it either, try another network, then press Retry check."
+    )
+
+
+def _probe_epos(force: bool = False) -> dict:
+    """Can THIS machine reach the NIC portal right now? (cached 60s)"""
     now = time.time()
-    if now - _PROBE_CACHE["at"] < 60 and _PROBE_CACHE["at"] > 0:
-        return _PROBE_CACHE["reachable"], _PROBE_CACHE["detail"]
+    if not force and now - _PROBE_CACHE["at"] < 60 and _PROBE_CACHE["at"] > 0:
+        return {k: _PROBE_CACHE[k] for k in ("reachable", "detail", "hint_key", "hint")}
     url = os.environ.get("EPOS_URL", DEFAULT_URL)
-    reachable, detail = False, ""
+    reachable, detail, hint_key, hint = False, "", "", ""
     try:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             resp = requests.get(
-                url, timeout=6, verify=False,
+                url, timeout=15, verify=False, stream=True,
                 headers={"User-Agent": USER_AGENT},
             )
         reachable = resp.status_code < 500
         detail = f"HTTP {resp.status_code}"
+        resp.close()
+        if not reachable:
+            hint_key, hint = _probe_hint(None, detail)
     except Exception as exc:  # noqa: BLE001 - probe must never 500
         detail = exc.__class__.__name__
-    _PROBE_CACHE.update(at=now, reachable=reachable, detail=detail)
-    return reachable, detail
+        hint_key, hint = _probe_hint(exc, detail)
+    result = {"reachable": reachable, "detail": detail, "hint_key": hint_key, "hint": hint}
+    _PROBE_CACHE.update(at=now, **result)
+    return result
 
 
 @app.get("/api/health")
 def health():
-    reachable, detail = _probe_epos()
+    fresh = request.args.get("fresh") in ("1", "true", "yes")
+    probe = _probe_epos(force=fresh)
     return jsonify(
         ok=True,
         ocr_available=ocr_available(),
         epos_url=os.environ.get("EPOS_URL", DEFAULT_URL),
-        epos_reachable=reachable,
-        epos_probe=detail,
+        epos_reachable=probe["reachable"],
+        epos_probe=probe["detail"],
+        epos_hint_key=probe["hint_key"],
+        epos_hint=probe["hint"],
     )
 
 

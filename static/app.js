@@ -58,22 +58,31 @@ document.querySelectorAll('input[name="mode"]').forEach((r) =>
     els.autoTextRow.hidden = !(mode === "text");
   })
 );
-fetch("/api/health").then((r) => r.json()).then((h) => {
-  els.ocrState.textContent = h.ocr_available ? "installed ✓" : "not installed (see README)";
+function renderNetBanner(h) {
   const banner = document.getElementById("netBanner");
-  if (banner && h.epos_reachable === false) {
+  if (!banner) return;
+  if (h.epos_reachable === false) {
     banner.hidden = false;
     banner.className = "netbanner";
     banner.innerHTML =
-      "<strong>⚠ Live NIC site is not reachable from where this preview is running</strong> " +
-      `(probe: ${escapeHtml(h.epos_probe || "failed")}). This hosted preview's network blocks government sites — your own internet is fine. ` +
-      "Demo mode works here. For live checking: <strong>Download App</strong> (button below) → extract ZIP → double-click <code>run.bat</code> → open <code>http://localhost:5000</code> on your PC.";
-  } else if (banner && h.epos_reachable === true) {
+      "<strong>⚠ NIC site did not answer this machine right now</strong> " +
+      `(probe: ${escapeHtml(h.epos_probe || "failed")}). ${escapeHtml(h.epos_hint || "")} ` +
+      '<button type="button" class="ghost" id="reprobeBtn" style="padding:4px 10px">↻ Retry check</button>';
+    const btn = document.getElementById("reprobeBtn");
+    if (btn) btn.addEventListener("click", () => loadHealth(true));
+  } else if (h.epos_reachable === true) {
     banner.hidden = false;
     banner.className = "netbanner ok";
     banner.innerHTML = "✓ This machine can reach <strong>epos.jk.gov.in</strong> — live checking will work here.";
   }
-}).catch(() => { els.ocrState.textContent = "unknown"; });
+}
+function loadHealth(fresh) {
+  return fetch(`/api/health${fresh ? "?fresh=1" : ""}`).then((r) => r.json()).then((h) => {
+    els.ocrState.textContent = h.ocr_available ? "installed ✓" : "not installed (see README)";
+    renderNetBanner(h);
+  }).catch(() => { els.ocrState.textContent = "unknown"; });
+}
+loadHealth(false);
 
 function showError(msg) {
   if (!msg) { els.error.hidden = true; return; }

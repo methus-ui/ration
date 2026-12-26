@@ -78,6 +78,21 @@ def test_job_status_unknown_is_404():
     assert client.get("/api/jobs/does-not-exist").status_code == 404
 
 
+def test_health_reports_probe_hint(monkeypatch):
+    import app as app_module
+
+    monkeypatch.setattr(
+        app_module, "_probe_epos",
+        lambda force=False: {"reachable": False, "detail": "ConnectTimeout",
+                             "hint_key": "slow_or_busy", "hint": "portal slow, retry"},
+    )
+    body = app_module.app.test_client().get("/api/health?fresh=1").get_json()
+    assert body["epos_reachable"] is False
+    assert body["epos_probe"] == "ConnectTimeout"
+    assert body["epos_hint_key"] == "slow_or_busy"
+    assert "slow" in body["epos_hint"]
+
+
 def test_demo_job_export_xlsx_endpoint():
     client = app.test_client()
     started = client.post("/api/start", json={"mode": "demo"}).get_json()

@@ -182,6 +182,15 @@ class EposClient:
                 "another network, or switch off VPN / antivirus HTTPS "
                 "scanning, then try again."
             )
+        if "Timeout" in exc.__class__.__name__ or "timed out" in detail.lower():
+            return EposError(
+                "The NIC portal (epos.jk.gov.in) did not respond in time — it is "
+                "often slow or busy, especially in daytime. Wait a few minutes and "
+                "try again. Quick test: open https://epos.jk.gov.in/SRC_Trans_Int "
+                "in your browser; if it also loads very slowly or times out, the "
+                "portal/network is the bottleneck, not this software. "
+                f"({exc.__class__.__name__})"
+            )
         return EposError(
             "Could not reach epos.jk.gov.in from the machine running this "
             "app. Check that the site opens in a browser on that machine, "
