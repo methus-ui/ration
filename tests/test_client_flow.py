@@ -58,13 +58,13 @@ def test_submit_flow_ok():
 
 
 class JspOnlySession(StubSession):
-    """404 on bare + trailing-slash paths, form only at the .jsp variant
-    (the real portal behaviour reported from a user's PC)."""
+    """404 on bare, trailing-slash and /smartepos/ paths, form only at
+    the root .jsp variant (portal behaviour reported from a user's PC)."""
 
     def request(self, method, url, **kwargs):
-        if method == "GET" and url in (
-            "https://epos.jk.gov.in/SRC_Trans_Int",
-            "https://epos.jk.gov.in/SRC_Trans_Int/",
+        if method == "GET" and url.startswith("https://epos.jk.gov.in/") and (
+            "smartepos" in url or url.endswith("SRC_Trans_Int")
+            or url.endswith("SRC_Trans_Int/")
         ):
             return FakeResp(text="404 not found", status_code=404, url=url)
         return super().request(method, url, **kwargs)
@@ -82,7 +82,11 @@ def test_default_url_is_the_jsp_page():
     from ration_check.client import DEFAULT_URL, candidate_urls
 
     assert DEFAULT_URL == "https://epos.jk.gov.in/SRC_Trans_Int.jsp"
-    assert candidate_urls("https://epos.jk.gov.in/SRC_Trans_Int")[1] == DEFAULT_URL
+    candidates = candidate_urls(DEFAULT_URL)
+    assert candidates[0] == DEFAULT_URL
+    # Legacy report pages now also live under the /smartepos/ context.
+    assert "https://epos.jk.gov.in/smartepos/SRC_Trans_Int.jsp" in candidates
+    assert "https://epos.jk.gov.in/smartepos/SRC_Trans_Int" in candidates
 
 
 def test_ensure_ok_404_message_is_diagnostic():

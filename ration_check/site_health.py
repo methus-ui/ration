@@ -195,10 +195,10 @@ def check_site_health(base_url: str | None = None, timeout: float = 10.0,
     elif flags["saw_404"] and flags["saw_http"]:
         verdict, label = "PATH_NOT_FOUND", "Path not found — portal answered 404"
         guidance = ("NIC answered but returned 404 for SRC_Trans_Int on every URL variant. "
-                    "Open the exact URL in your browser: if it also 404s, the portal path "
-                    "has changed — send a screenshot of the address bar + page (and the "
-                    "Copy-report text below). If the browser opens the form, copy its exact "
-                    "URL and send that instead.")
+                    "Fastest ground truth: open https://epos.jk.gov.in/ in your browser, go to "
+                    "Reports -> Beneficiary Details (RC Details), and copy the exact "
+                    "address-bar URL of the form page — send that URL/screenshot "
+                    "(and the Copy-report text below).")
     elif flags["saw_ssl"] and not flags["saw_http"]:
         verdict, label = "TLS_BLOCKED", "TLS blocked — connection cut during handshake"
         guidance = ("TCP connects, but the TLS handshake is cut (SSL error on every variant). "
@@ -223,10 +223,10 @@ def check_site_health(base_url: str | None = None, timeout: float = 10.0,
             and flags["saw_http"]):
         verdict, label = "PATH_NOT_FOUND", "Path not found — portal answered 404"
         guidance = ("NIC answered but returned 404 for SRC_Trans_Int on every URL variant. "
-                    "Open the exact URL in your browser: if it also 404s, the portal path "
-                    "has changed — send a screenshot of the address bar + page (and the "
-                    "Copy-report text below). If the browser opens the form, copy its exact "
-                    "URL and send that instead.")
+                    "Fastest ground truth: open https://epos.jk.gov.in/ in your browser, go to "
+                    "Reports -> Beneficiary Details (RC Details), and copy the exact "
+                    "address-bar URL of the form page — send that URL/screenshot "
+                    "(and the Copy-report text below).")
 
     report_lines = [f"NIC Site Health — {label}", f"URL checked: {form_url or base_url}"]
     for s in steps:

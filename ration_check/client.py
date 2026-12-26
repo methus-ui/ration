@@ -34,12 +34,24 @@ DEFAULT_URL = "https://epos.jk.gov.in/SRC_Trans_Int.jsp"
 def candidate_urls(base_url: str) -> list[str]:
     """Form URL variants to try, in order.
 
-    The real AePDS page is ``SRC_Trans_Int.jsp`` — the bare path returns
-    HTTP 404 (confirmed from a user's PC: DNS/TCP fine, bare + slash
-    both 404). We still try the toggle/slash/scheme variants so a
-    future portal move degrades gracefully instead of hard-failing.
+    Portal moves observed on the user's PC (DNS/TCP fine, HTTP 404 on
+    the old root paths): the bare path 404s, ``SRC_Trans_Int.jsp`` is
+    the classic AePDS location, and legacy report pages now also live
+    under the ``/smartepos/`` context (e.g. ``/smartepos/Stock_Register_Int``)
+    after J&K's migration to the SMART-PDS dashboard at the root.
+    Trying all of these lets the checker find the page wherever NIC
+    currently serves it.
     """
+    from urllib.parse import urlparse
+
     urls = [base_url]
+    parsed = urlparse(base_url)
+    origin = f"{parsed.scheme}://{parsed.netloc}" if parsed.netloc else ""
+    if "SRC_Trans_Int" in base_url and origin:
+        urls += [
+            f"{origin}/smartepos/SRC_Trans_Int.jsp",
+            f"{origin}/smartepos/SRC_Trans_Int",
+        ]
     if base_url.endswith(".jsp"):
         urls.append(base_url[: -len(".jsp")])
     elif not base_url.endswith("/"):

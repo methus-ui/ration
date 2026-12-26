@@ -197,7 +197,7 @@ def _probe_hint(exc: Exception | None, detail: str) -> tuple[str, str]:
         return "not_found_path", (
             "The NIC server answered but returned 404 (page path not found) for "
             "SRC_Trans_Int. Test the exact URL in your browser tab: "
-            "https://epos.jk.gov.in/SRC_Trans_Int.jsp — if the browser also shows 404, "
+            "Fastest ground truth: open https://epos.jk.gov.in/ in your browser, go to Reports -> Beneficiary Details, and copy the exact address-bar URL — "
             "the portal path may have changed; send a screenshot of the address bar + "
             "page. If the browser opens the form, copy its exact URL and send it over."
         )
