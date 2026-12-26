@@ -1,6 +1,14 @@
 @echo off
 REM Ration Card Biometric Cross-Check - Windows launcher
 cd /d %~dp0
+REM A venv created before the folder was moved is broken - detect and recreate.
+if exist .venv\Scripts\python.exe (
+  .venv\Scripts\python.exe --version >nul 2>&1
+  if errorlevel 1 (
+    echo Broken .venv detected ^(folder was moved?^) - recreating it...
+    rmdir /s /q .venv
+  )
+)
 if not exist .venv (
   echo Creating virtual environment...
   python -m venv .venv
