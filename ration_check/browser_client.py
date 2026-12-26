@@ -846,6 +846,17 @@ class BrowserEposClient:
         parsed = urlparse(self.base_url)
         home = f"{parsed.scheme}://{parsed.netloc}/" if parsed.netloc else None
 
+        # Fast path (card 2..N): the form URL that worked last time,
+        # directly — skips the homepage/menu dance on every card. Falls
+        # through to the full flow below if it no longer opens.
+        if self.form_url:
+            fast_attempts: list[str] = []
+            form = await self._goto_and_discover(
+                self.form_url, fast_attempts, "known form URL")
+            if form is not None:
+                return form
+            attempts.extend(fast_attempts)
+
         # Homepage first: like a real browsing session. A fresh browser
         # profile going straight to the form URL got 404/errors where the
         # user's warmed-up browser (homepage cookies already set) works.
@@ -1004,8 +1015,19 @@ class BrowserEposClient:
         if submit_loc is None and getattr(self, "_submit_text", ""):
             submit_loc = page.get_by_text(self._submit_text).first
         if submit_loc is None:
+            # Classic forms may use a bare <button>Submit</button> with
+            # no name/type attributes (discover_form only scans inputs).
+            for txt in ("Submit", "Search"):
+                try:
+                    cand = page.get_by_text(txt).first
+                    if await cand.count() > 0:
+                        submit_loc = cand
+                        break
+                except Exception:
+                    continue
+        if submit_loc is None:
             submit_loc = page.locator(
-                'input[type="submit"], button[type="submit"]').first
+                'input[type="submit"], button[type="submit"], button').first
         try:
             async with page.expect_navigation(
                     wait_until="domcontentloaded", timeout=int(self.timeout * 1000)):

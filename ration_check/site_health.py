@@ -83,8 +83,18 @@ def check_site_health(base_url: str | None = None, timeout: float = 10.0,
 
     # 1) DNS -------------------------------------------------------------
     started = time.perf_counter()
-    try:
-        ip = resolve(host)
+    ip = None
+    dns_exc = None
+    for _dns_try in range(2):  # NIC resolver is occasionally flaky; retry once
+        try:
+            ip = resolve(host)
+            dns_exc = None
+            break
+        except Exception as exc:  # noqa: BLE001
+            dns_exc = exc
+            if _dns_try == 0:
+                time.sleep(1)
+    if ip is not None:
         detail = f"{host} -> {ip}"
         if _get is None:
             try:
@@ -96,10 +106,10 @@ def check_site_health(base_url: str | None = None, timeout: float = 10.0,
                 if ip not in d_ips:
                     detail += " (DIFFERENT from system DNS - browser may land elsewhere)"
         steps.append(_step("DNS lookup", "ok", detail, started))
-    except Exception as exc:  # noqa: BLE001
+    else:
         flags["dns_fail"] = True
         steps.append(_step("DNS lookup", "fail",
-                           f"Could not resolve {host} ({exc.__class__.__name__}). "
+                           f"Could not resolve {host} ({dns_exc.__class__.__name__}). "
                            "Check internet/DNS on this machine.", started))
 
     # 2) TCP -------------------------------------------------------------
@@ -263,7 +273,7 @@ def check_site_health(base_url: str | None = None, timeout: float = 10.0,
         if browser_used:
             verdict, label = "HEALTHY", "Healthy via real browser — ready to check cards"
             guidance = ("Scripted HTTP requests are blocked by NIC (404), but a real "
-                        "Chromium window opened the form and captcha fine. The checker "
+                        "Chromium browser opened the form and captcha fine. The checker "
                         "will automatically use Chromium for every card (slower; runs in a "
                         "background Chromium, no window opens). Start with the 1 test "
                         "number, then run the whole-file check.")

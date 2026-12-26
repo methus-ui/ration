@@ -387,8 +387,15 @@ class EposClient:
         home = f"{parsed.scheme}://{parsed.netloc}/" if parsed.netloc else None
         for candidate in self._candidate_urls():
             try:
+                # Once an https variant answered (404), don't spend the
+                # full 30s timeout on the trailing http variant before
+                # falling back to the real browser.
+                req_timeout = 10.0 if (last_resp is not None
+                                       and candidate.startswith("http://")) \
+                    else self.timeout
                 resp = self._request(
-                    "GET", candidate, headers={"Referer": home} if home else {}
+                    "GET", candidate, headers={"Referer": home} if home else {},
+                    timeout=req_timeout,
                 )
             except EposError:
                 # Later variants (e.g. plain http) can time out after

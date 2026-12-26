@@ -490,3 +490,23 @@ def test_summarize_attempts_keeps_early_diagnostics():
     assert "homepage snapshot" in summary
     assert "6 candidate URLs -> TargetClosedError" in summary
     assert summary.count("Page.goto") == 0
+
+
+def test_browser_open_form_fast_path_known_url():
+    import asyncio
+
+    def handler(url, page):
+        if url.rstrip("/") == "https://epos.jk.gov.in":
+            return 200, "<html><body>dashboard</body></html>"
+        if "SRC_Trans_Int" in url:
+            return 200, _load("form_page.html")
+        return 404, ""
+
+    client = _browser_client_with_page(handler)
+    form1 = asyncio.run(client._open_form())
+    assert form1.rc_field
+    client._page.gotos.clear()
+    form2 = asyncio.run(client._open_form())
+    assert form2.rc_field
+    # Second open goes straight to the known form URL (no homepage dance)
+    assert client._page.gotos[0] == "https://epos.jk.gov.in/SRC_Trans_Int"

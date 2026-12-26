@@ -73,6 +73,25 @@ def test_health_ssl_failure_is_tls_blocked():
     assert result["verdict"] == "TLS_BLOCKED"
 
 
+def test_health_dns_retry_recovers():
+    calls = {"n": 0}
+
+    def flaky(host):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise OSError("temporary resolver failure")
+        return "203.0.113.1"
+
+    def fake_get(url, timeout=None, headers=None):
+        if "captcha_image" in url:
+            return FakeResp(200, content=b"\x89PNGdata", url=url)
+        return FakeResp(200, text=_form_html(), url=url)
+
+    result = check_site_health(_get=fake_get, _resolve=flaky, _connect=_ok_connect)
+    assert result["verdict"] == "HEALTHY"
+    assert calls["n"] == 2
+
+
 def test_health_dns_failure():
     def boom(host):
         raise OSError("name resolution failed")
