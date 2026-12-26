@@ -292,3 +292,22 @@ table.commodities td.num, table.commodities th.num { text-align: right; font-var
   .result .head { flex-wrap: wrap; }
   .app-footer { padding: 12px 14px; }
 }
+
+/* results toolbar */
+button.chip { font: inherit; cursor: pointer; text-align: left; width: 100%; }
+.chip.active { box-shadow: inset 0 0 0 2px var(--brand); }
+#resultSearch { width: 100%; margin: 2px 0 8px; }
+.result-count { margin: 0 0 10px; min-height: 1.2em; }
+.print-btn { margin-left: auto; flex: 0 0 auto; }
+.empty { color: var(--muted); text-align: center; padding: 24px 0; grid-column: 1 / -1; font-size: .95rem; }
+
+/* print: clean register-ready report */
+@media print {
+  .app-header, .col-controls, .welcome-card, .ruled, .app-footer,
+  #batchProgressWrap, .print-btn, #resultSearch, .result-count { display: none !important; }
+  body { background: #fff; }
+  .layout { display: block; padding: 0; }
+  .card { border: none; box-shadow: none; padding: 0; margin-bottom: 12px; }
+  #results { display: block; }
+  .result { box-shadow: none; break-inside: avoid; margin-bottom: 12px; }
+}

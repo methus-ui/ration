@@ -41,3 +41,13 @@ def test_ui_has_no_demo_controls():
         assert token not in html
     for token in ("demoBtn", "DEMO_30", "demo-tag", "sampleBtn", "demo30Btn"):
         assert token not in js
+
+
+def test_results_have_search_filter_and_print():
+    html = _read("templates/index.html")
+    js = _read("static/app.js")
+    css = _read("static/style.css")
+    assert 'id="resultSearch"' in html and 'id="printBtn"' in html
+    assert "data-filter" in js and "visibleResults" in js
+    assert "window.print" in js
+    assert "@media print" in css

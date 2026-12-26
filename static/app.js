@@ -12,10 +12,13 @@ const els = {
   resultsCard: $("resultsCard"), results: $("results"), stats: $("stats"),
   autoTextRow: $("autoTextRow"), autoCaptcha: $("autoCaptcha"), ocrState: $("ocrState"),
   modeHint: $("modeHint"),
+  resultSearch: $("resultSearch"), printBtn: $("printBtn"), resultCount: $("resultCount"),
 };
 let jobId = null;
 let results = [];
 let pollTimer = null;
+let verdictFilter = "ALL";
+let searchText = "";
 const VERDICT_ORDER = ["SUCCESS", "PARTIAL", "NOT_DONE", "NO_TRANSACTION", "FAILED", "MANUAL_CHECK", "NOT_FOUND"];
 const VERDICT_LABELS = {
   SUCCESS: "Biometric Success", PARTIAL: "Partial", NOT_DONE: "Not Done", NO_TRANSACTION: "No Transaction",
@@ -226,6 +229,20 @@ function escapeHtml(s) {
     ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
 }
 
+function visibleResults() {
+  return results.filter((r) => {
+    if (verdictFilter !== "ALL" && verdictFromResult(r) !== verdictFilter) return false;
+    if (!searchText) return true;
+    const q = searchText;
+    if ((r.rc_number || "").toLowerCase().includes(q)) return true;
+    if ((r.scheme || "").toLowerCase().includes(q)) return true;
+    return (r.members || []).some((m) => (m.name || "").toLowerCase().includes(q));
+  });
+}
+function resetFilters() {
+  verdictFilter = "ALL"; searchText = "";
+  if (els.resultSearch) els.resultSearch.value = "";
+}
 function renderResults() {
   els.resultsCard.hidden = results.length === 0 && !pollTimer;
   els.exportBtn.disabled = !jobId;
@@ -234,11 +251,32 @@ function renderResults() {
   const counts = {};
   results.forEach((r) => { const v = verdictFromResult(r); counts[v] = (counts[v] || 0) + 1; });
   els.stats.innerHTML =
-    `<span class="chip">Total <b>${results.length}</b></span>` +
+    `<button type="button" class="chip ${verdictFilter === "ALL" ? "active" : ""}" data-filter="ALL">All cards <b>${results.length}</b></button>` +
     VERDICT_ORDER.filter((v) => counts[v]).map((v) =>
-      `<span class="chip ${v}">${VERDICT_LABELS[v]} <b>${counts[v]}</b></span>`).join("");
-  els.results.innerHTML = results.map(resultCard).join("");
+      `<button type="button" class="chip ${v} ${verdictFilter === v ? "active" : ""}" data-filter="${v}">${VERDICT_LABELS[v]} <b>${counts[v]}</b></button>`).join("");
+  const visible = visibleResults();
+  els.results.innerHTML = visible.length
+    ? visible.map(resultCard).join("")
+    : '<p class="empty">No cards match this filter.</p>';
+  if (els.resultCount) {
+    els.resultCount.textContent = (verdictFilter !== "ALL" || searchText)
+      ? `Showing ${visible.length} of ${results.length} card(s)` : "";
+  }
 }
+
+els.stats.addEventListener("click", (e) => {
+  const b = e.target.closest("[data-filter]");
+  if (!b) return;
+  verdictFilter = b.dataset.filter || "ALL";
+  renderResults();
+});
+if (els.resultSearch) {
+  els.resultSearch.addEventListener("input", () => {
+    searchText = els.resultSearch.value.trim().toLowerCase();
+    renderResults();
+  });
+}
+if (els.printBtn) els.printBtn.addEventListener("click", () => window.print());
 
 function showCaptchaStep(data) {
   els.captchaCard.hidden = false;
@@ -310,7 +348,7 @@ function startPolling() {
 /* Upload a whole file: server extracts RC numbers, then (in Auto
    Text / Auto OCR mode) checks the whole list in the background. */
 async function uploadWholeFile(file) {
-  showError(""); stopPolling();
+  showError(""); stopPolling(); resetFilters();
   results = []; jobId = null; renderResults();
   els.captchaCard.hidden = true; els.batchWrap.hidden = true;
   const mode = document.querySelector('input[name="mode"]:checked').value;
@@ -353,7 +391,7 @@ async function startRun() {
     showError("Paste or upload at least one ration card number first.");
     return;
   }
-  stopPolling();
+  stopPolling(); resetFilters();
   results = []; renderResults(); els.resultsCard.hidden = true;
   els.captchaCard.hidden = true; els.batchWrap.hidden = true;
   setBusy(true);

@@ -131,9 +131,12 @@
           <span class="step-num">3</span>
           <div>
             <h2>Results</h2>
-            <p class="hint">Export the finished list from the controls panel.</p>
+            <p class="hint">Tap a summary tile to filter. Export the finished list from the controls panel.</p>
           </div>
+          <button type="button" class="btn btn-outline btn-sm print-btn" id="printBtn">Print report</button>
         </div>
+        <input id="resultSearch" type="search" placeholder="Search by RC number or member name…" aria-label="Search results" />
+        <p id="resultCount" class="hint result-count"></p>
         <div id="batchProgressWrap" hidden>
           <p class="hint" id="batchStatus"></p>
           <div class="progress"><div id="batchBar"></div></div>
