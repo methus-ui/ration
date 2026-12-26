@@ -361,8 +361,9 @@ def test_seven_member_completed_card_is_success():
 
 def test_nphh_any_size_atta_frice_only():
     # NPHH: Atta + FRice at every household size - never PMF Rice.
-    for count in (0, 1, 3, 6, 7, 20):
-        assert expected_commodities(count, "NPHH") == ["Atta", "FRice"]
+    for scheme in ("NPHH", "NPH"):  # portal short name is NPH
+        for count in (0, 1, 3, 6, 7, 20):
+            assert expected_commodities(count, scheme) == ["Atta", "FRice"]
     parsed = ParsedResult(
         rc_number="011000247017", scheme="NPHH", found=True,
         members=_many_members(3),
@@ -374,3 +375,22 @@ def test_nphh_any_size_atta_frice_only():
     result = evaluate(parsed)
     assert result["verdict"] == "SUCCESS"
     assert "NPHH" in result["household_rule"]
+
+
+def test_nph_scheme_spelling_two_columns_done():
+    # Screenshot RC 011000244556: portal scheme is "NPH" (not NPHH),
+    # 2 members, Atta 0.5 + FRice 9.5 fully lifted, Bio success.
+    # Must be Done with the 2 columns at any member count.
+    parsed = ParsedResult(
+        rc_number="011000244556", scheme="NPH", found=True,
+        members=_many_members(2),
+        entitlement={"Atta": 0.5, "FRice": 9.5},
+        authentications=[AuthRecord("1", "100201300032", "Otpa", "Member 1", "100", "Success", "24-12-2026", "1")],
+        transactions=[Transaction("1", "Member 1", "100201300032", "December", "2026",
+                                  "24-12-2026", "Bio", {"Atta": 0.5, "FRice": 9.5})],
+    )
+    result = evaluate(parsed)
+    assert result["expected_commodities"] == ["Atta", "FRice"]
+    assert result["column_status"] == "OK"
+    assert result["verdict"] == "SUCCESS"
+    assert "NPH" in result["household_rule"]

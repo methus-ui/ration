@@ -157,12 +157,17 @@ class ParsedResult:
         return asdict(self)
 
 
+def _is_nph_scheme(scheme: str = "") -> bool:
+    """NPHH/NPH (portal short name varies) is the 2-column scheme."""
+    return (scheme or "").strip().upper() in ("NPH", "NPHH")
+
+
 def expected_commodities(member_count: int, scheme: str = "") -> list[str]:
     """Required portal columns for a household (scheme + member count).
 
     * AAY scheme, more than 3 members -> Atta + SAAY Rice + FRice (3)
     * AAY scheme, 3 or fewer members   -> Atta + FRice (2)
-    * NPHH, any member count           -> Atta + FRice (2)
+    * NPHH/NPH, any member count       -> Atta + FRice (2)
     * PHH/other, 7 or more members     -> Atta + FRice (2)
     * PHH/other, fewer than 7 members  -> Atta + PMF Rice + FRice (3)
     """
@@ -170,7 +175,7 @@ def expected_commodities(member_count: int, scheme: str = "") -> list[str]:
         if member_count > 3:
             return ["Atta", "SAAY Rice", "FRice"]
         return ["Atta", "FRice"]
-    if (scheme or "").strip().upper() == "NPHH":
+    if _is_nph_scheme(scheme):
         return ["Atta", "FRice"]
     if member_count >= 7:
         return ["Atta", "FRice"]
@@ -378,8 +383,8 @@ def evaluate(parsed: ParsedResult, source: str = "live") -> dict:
             if member_count > 3 else
             f"{member_count} members, AAY scheme (3 or fewer): check Atta + FRice (2 confirmations)"
         )
-    elif scheme == "NPHH":
-        household_rule = f"{member_count} members, NPHH scheme (any size): check Atta + FRice (2 confirmations)"
+    elif _is_nph_scheme(scheme):
+        household_rule = f"{member_count} members, NPHH/NPH scheme (any size): check Atta + FRice (2 confirmations)"
     elif member_count >= 7:
         household_rule = f"{member_count} members (7 or more): check Atta + FRice (2 confirmations)"
     else:

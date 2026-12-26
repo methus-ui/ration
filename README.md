@@ -28,7 +28,7 @@ Verdict for this card: **Biometric Success**.
 |---|---|
 | **7 or more members** (exactly 7 included) | **Atta** and **FRice** (2 confirmations) |
 | **Fewer than 7 members** | **Atta**, **PMF Rice** and **FRice** (3 columns) |
-| **NPHH scheme, any member count** | **Atta** and **FRice** (2 columns) |
+| **NPHH/NPH scheme, any member count** | **Atta** and **FRice** (2 columns) |
 | **AAY scheme, more than 3 members** | **Atta**, **SAAY Rice** and **FRice** (3 columns) |
 | **AAY scheme, 3 or fewer members** | **Atta** and **FRice** (2 columns) |
 
