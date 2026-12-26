@@ -11,10 +11,9 @@ Rules (as requested by the user, from the J&K ePOS portal layout):
   ``Atta`` and ``FRice``.
 * Household with **7 or fewer members** -> three columns are checked:
   ``Atta``, ``PMF Rice`` and ``FRice``.
-* **AAY scheme** households with **more than 3 members** -> three columns:
+* **AAY scheme** households of **any member count** -> three columns:
   ``Atta``, ``SAAY Rice`` and ``FRice`` (AAY entitlement columns, confirmed
-  from a real portal screenshot: Atta 1 kg, SAAY Rice 35 kg, FRice 34 kg
-  for a 7-member AAY card). AAY with 3 or fewer members -> Atta + FRice.
+  from real portal results, including small households of 3 or fewer).
 
 The checker always cross-verifies every commodity that the portal shows
 in the *Entitlement* table against what appears under *Avail.Commodity*
@@ -22,13 +21,16 @@ in the *Transaction Details* table.
 
 Column-shape gate (strict):
 
-* **>7 members with exactly the 2 columns (Atta, FRice)** -> column check OK.
-* **7 or fewer members without all 3 columns (Atta, PMF Rice, FRice)**
+* **AAY scheme (any household size) with exactly Atta + SAAY Rice + FRice**
+  -> column check OK. Missing any of those columns -> ``NOT_DONE``.
+* **PHH >7 members with exactly the 2 columns (Atta, FRice)** -> column check OK.
+* **PHH 7 or fewer members without all 3 columns (Atta, PMF Rice, FRice)**
   -> verdict ``NOT_DONE`` ("Not Done"), even if the columns that *are*
   present were lifted correctly.
-* **>7 members with an extra column** (e.g. PMF Rice also shown) ->
-  column check is not OK; a would-be Success is downgraded to
-  "Check Manually" so the entitlement type can be verified.
+* **An extra column beyond the scheme's expected columns** (e.g. PMF Rice
+  on an AAY card, or SAAY Rice on a PHH card) -> column check is not OK;
+  a would-be Success is downgraded to "Check Manually" so the entitlement
+  type can be verified.
 
 Biometric success is confirmed when the *Authentications* table has a
 row with Error Code ``100`` / Error Desc ``Success`` (the transaction's
@@ -150,15 +152,12 @@ class ParsedResult:
 def expected_commodities(member_count: int, scheme: str = "") -> list[str]:
     """Required portal columns for a household (scheme + member count).
 
-    * AAY scheme, more than 3 members -> Atta + SAAY Rice + FRice (3)
-    * AAY scheme, 3 or fewer members   -> Atta + FRice (2)
+    * AAY scheme, any member count   -> Atta + SAAY Rice + FRice (3)
     * PHH/other, more than 7 members   -> Atta + FRice (2)
     * PHH/other, 7 or fewer members    -> Atta + PMF Rice + FRice (3)
     """
     if (scheme or "").strip().upper() == "AAY":
-        if member_count > 3:
-            return ["Atta", "SAAY Rice", "FRice"]
-        return ["Atta", "FRice"]
+        return ["Atta", "SAAY Rice", "FRice"]
     if member_count > 7:
         return ["Atta", "FRice"]
     return ["Atta", "PMF Rice", "FRice"]
@@ -179,13 +178,18 @@ def _availed_totals(transactions) -> dict:
 def evaluate(parsed: ParsedResult, source: str = "live") -> dict:
     """Cross-check one parsed card and return a JSON-friendly verdict dict."""
     member_count = len(parsed.members or [])
-    expected = expected_commodities(member_count, parsed.scheme)
     entitlement = {
         normalize_commodity(k): v
         for k, v in (parsed.entitlement or {}).items()
         if parse_number(v) is not None
     }
     availed = _availed_totals(parsed.transactions or [])
+    scheme = (parsed.scheme or "").strip().upper()
+    # SAAY Rice is AAY-specific: if a result omits/misreads the Scheme
+    # field but shows SAAY Rice, judge it by the AAY rule (any size).
+    if scheme != "PHH" and ("SAAY Rice" in entitlement or "SAAY Rice" in availed):
+        scheme = "AAY"
+    expected = expected_commodities(member_count, scheme)
 
     # Ordered union: rule commodities first, then any extra entitled ones.
     ordered = list(expected)
@@ -281,9 +285,11 @@ def evaluate(parsed: ParsedResult, source: str = "live") -> dict:
         verdict, label = "NOT_FOUND", "Not Found"
         summary = "No member/entitlement record found for this ration card number. Check the number (keep leading zero)."
     elif missing_columns and (entitlement or member_count > 0):
-        # Strict gate: <=7 members must have all 3 columns (and >7 must
-        # have Atta + FRice). Missing a required column => Not Done,
-        # regardless of auth/lifting for the columns that are present.
+        # Strict gate: all columns required by the applicable scheme
+        # rule must be shown (AAY: Atta + SAAY Rice + FRice at any
+        # household size; PHH: by member count). Missing a required
+        # column => Not Done, regardless of auth/lifting for present
+        # columns.
         verdict, label = "NOT_DONE", "Not Done"
         summary = (
             f"Not Done: {member_count} members, but portal entitlement does not show "
@@ -295,13 +301,13 @@ def evaluate(parsed: ParsedResult, source: str = "live") -> dict:
         verdict, label = "NO_TRANSACTION", "No Transaction"
         summary = "Biometric authentication / lifting not done this month - ration not availed yet."
     elif auth_success and all_full and extra_columns:
-        # >7 members should show exactly Atta + FRice (2 columns). An
-        # extra entitled column means the shape is not the expected
+        # The portal should show exactly the scheme's expected columns.
+        # An extra entitled column means the shape is not the expected
         # one - do not call it a clean success.
         verdict, label = "MANUAL_CHECK", "Check Manually"
         summary = (
             f"Biometric succeeded and shown commodities fully lifted, but column shape "
-            f"is not OK for {member_count} members ({parsed.scheme or 'scheme not shown'}): "
+            f"is not OK for {member_count} members ({scheme or 'scheme not shown'}): "
             f"expected exactly {', '.join(expected)}; portal also shows {', '.join(extra_columns)}. "
             "Verify entitlement/scheme type manually."
         )
@@ -347,11 +353,10 @@ def evaluate(parsed: ParsedResult, source: str = "live") -> dict:
     elif extra_entitled and verdict == "MANUAL_CHECK":
         summary += " Extra column(s): " + ", ".join(extra_entitled) + "."
 
-    if (parsed.scheme or "").strip().upper() == "AAY":
+    if scheme == "AAY":
         household_rule = (
-            f"{member_count} members, AAY scheme (>3): check Atta + SAAY Rice + FRice (3 confirmations)"
-            if member_count > 3 else
-            f"{member_count} members, AAY scheme (3 or fewer): check Atta + FRice (2 confirmations)"
+            f"{member_count} members, AAY scheme (any household size): "
+            "check Atta + SAAY Rice + FRice (3 confirmations)"
         )
     elif member_count > 7:
         household_rule = f"{member_count} members (>7): check Atta + FRice (2 confirmations)"
@@ -365,7 +370,7 @@ def evaluate(parsed: ParsedResult, source: str = "live") -> dict:
         "taluk": parsed.taluk,
         "fps_id": parsed.fps_id,
         "fps_status": parsed.fps_status,
-        "scheme": parsed.scheme,
+        "scheme": scheme,
         "member_count": member_count,
         "members": [asdict(m) if not isinstance(m, dict) else m for m in (parsed.members or [])],
         "household_rule": household_rule,

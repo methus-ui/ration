@@ -28,7 +28,7 @@ Verdict for this card: **Biometric Success**.
 |---|---|
 | **More than 7 members** | **Atta** and **FRice** (2 confirmations) |
 | **7 or fewer members** | **Atta**, **PMF Rice** and **FRice** (3 columns) |
-| **AAY scheme, more than 3 members** | **Atta**, **SAAY Rice** and **FRice** (3 columns) |
+| **AAY scheme, any number of members** | **Atta**, **SAAY Rice** and **FRice** (3 columns) |
 
 For every card the software compares the portal's *Entitlement* numbers with
 *Avail.Commodity* in *Transaction Details*, commodity by commodity, and
@@ -36,10 +36,12 @@ confirms the *Authentications* table shows Error Code `100 / Success`.
 This column rule is a **strict gate**:
 
 - **>7 members showing exactly those 2 columns (Atta, FRice) → column check OK.**
-- **7 or fewer members missing any of the 3 columns (Atta, PMF Rice, FRice) →
+- **PHH 7 or fewer members missing any of the 3 columns (Atta, PMF Rice, FRice) →
   verdict “Not Done”**, even if biometric succeeded and the columns that *are*
-  shown were lifted correctly.
-- **>7 members also showing an extra column** (e.g. PMF Rice) → shape is not
+  shown were lifted correctly. **AAY cards use Atta + SAAY Rice + FRice at every
+  household size (including 3 or fewer members)**; an AAY card missing SAAY Rice
+  is likewise “Not Done”.
+- **An extra column beyond the scheme rule** (e.g. PMF Rice) → shape is not
   OK; a would-be Success is downgraded to “Check Manually” (extra column is
   still cross-checked and noted).
 
@@ -54,7 +56,7 @@ change it there.
 |---|---|
 | ✅ **Biometric Success** | Authentication succeeded **and** every entitled commodity was fully lifted |
 | ⚠️ **Partial** | Biometric succeeded, but a commodity is pending/short (summary names it, e.g. “PMF Rice (0/16.5 kg)”) |
-| ❌ **Not Done** | Column gate failed: ≤7 members without all 3 columns (Atta, PMF Rice, FRice), or >7 members without Atta+FRice — regardless of auth/lifting for present columns. Shown with missing column names |
+| ❌ **Not Done** | Column gate failed: AAY without Atta+SAAY Rice+FRice (any household size), PHH ≤7 members without all 3 columns (Atta, PMF Rice, FRice), or >7 members without Atta+FRice — regardless of auth/lifting for present columns. Shown with missing column names |
 | ⚠️ **No Transaction** | No authentication/lifting this month — ration not availed yet |
 | ❌ **Auth Failed** | Authentication rows exist but none succeeded (error code/desc shown) |
 | ❓ **Check Manually** | Ration lifted shown without a success authentication row, a card was skipped, or captcha could not be auto-solved |

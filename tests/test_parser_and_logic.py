@@ -215,8 +215,10 @@ def test_parse_aay_screenshot_page_and_success():
 def test_expected_commodities_aay_rule():
     assert expected_commodities(7, "AAY") == ["Atta", "SAAY Rice", "FRice"]
     assert expected_commodities(4, "AAY") == ["Atta", "SAAY Rice", "FRice"]
-    assert expected_commodities(3, "AAY") == ["Atta", "FRice"]
-    assert expected_commodities(2, "AAY") == ["Atta", "FRice"]
+    assert expected_commodities(3, "AAY") == ["Atta", "SAAY Rice", "FRice"]
+    assert expected_commodities(2, "AAY") == ["Atta", "SAAY Rice", "FRice"]
+    assert expected_commodities(1, "AAY") == ["Atta", "SAAY Rice", "FRice"]
+    assert expected_commodities(8, "AAY") == ["Atta", "SAAY Rice", "FRice"]
     # PHH rules unchanged
     assert expected_commodities(7, "PHH") == ["Atta", "PMF Rice", "FRice"]
     assert expected_commodities(8, "PHH") == ["Atta", "FRice"]
@@ -238,3 +240,47 @@ def test_aay_missing_saay_column_is_not_done():
     result = evaluate(parsed, source="live")
     assert result["missing_columns"] == ["SAAY Rice"]
     assert result["verdict"] == "NOT_DONE"
+
+
+def _aay_parsed(member_count, scheme="AAY", with_saay=True, rc="011000250777"):
+    members = [
+        Member(str(i), f"Member {i}", f"{rc}{i:02d}", "Male", "Active", "seeded", "XXXX")
+        for i in range(1, member_count + 1)
+    ]
+    entitlement = {"Atta": 1.0, "FRice": 34.0}
+    commodities = {"Atta": 1.0, "FRice": 34.0}
+    if with_saay:
+        entitlement = {"Atta": 1.0, "SAAY Rice": 35.0, "FRice": 34.0}
+        commodities = {"Atta": 1.0, "SAAY Rice": 35.0, "FRice": 34.0}
+    return ParsedResult(
+        rc_number=rc, scheme=scheme, found=True, members=members,
+        entitlement=entitlement,
+        authentications=[AuthRecord("1", "100201300032", "Bio", "Member 1", "100", "Success", "25-12-2026", "1")],
+        transactions=[Transaction("1", "Member 1", "100201300032", "December", "2026",
+                                  "25-12-2026", "Bio", commodities)],
+    )
+
+
+def test_aay_small_households_complete_are_success():
+    # Regression: AAY cards with 3 or fewer members also show SAAY Rice
+    # on the portal; it must not be treated as an extra column.
+    for count in (1, 2, 3):
+        result = evaluate(_aay_parsed(count), source="live")
+        assert result["expected_commodities"] == ["Atta", "SAAY Rice", "FRice"]
+        assert result["column_status"] == "OK"
+        assert result["extra_columns"] == []
+        assert result["verdict"] == "SUCCESS"
+        assert "any household size" in result["household_rule"]
+
+
+def test_aay_small_household_missing_saay_is_not_done():
+    result = evaluate(_aay_parsed(3, with_saay=False), source="live")
+    assert result["missing_columns"] == ["SAAY Rice"]
+    assert result["verdict"] == "NOT_DONE"
+
+
+def test_aay_inferred_from_saay_column_when_scheme_blank():
+    result = evaluate(_aay_parsed(2, scheme=""), source="live")
+    assert result["scheme"] == "AAY"
+    assert result["expected_commodities"] == ["Atta", "SAAY Rice", "FRice"]
+    assert result["verdict"] == "SUCCESS"
