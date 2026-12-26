@@ -437,6 +437,108 @@ def _commodities_from_dict(d: dict) -> dict:
     return out
 
 
+_CANONICAL_COMMODITIES = ("Atta", "PMF Rice", "SAAY Rice", "FRice")
+
+
+def _compact_scalar_map(d: dict) -> dict:
+    return {_compact_key(k): v for k, v in d.items()
+            if not isinstance(v, (dict, list))}
+
+
+def _num_by_compact_keys(d: dict, keys):
+    """Number at the first present compact key (exact keys only)."""
+    m = _compact_scalar_map(d)
+    for key in keys:
+        ck = _compact_key(key)
+        if ck in m:
+            num = _num_from(m[ck])
+            if num is not None:
+                return num
+    return None
+
+
+def _commodity_name_from_entry(d: dict) -> str:
+    """Canonical commodity named by a portal row (comm_name_eng /
+    comm_short / comm_name_en ...), '' when the row names none."""
+    m = _compact_scalar_map(d)
+    for key in ("commnameeng", "commshort", "commnameen",
+                "commoditynameeng", "commoditynameen", "commodityname",
+                "commname", "commodity", "itemname", "item"):
+        val = m.get(key)
+        if isinstance(val, str) and val.strip():
+            canon = _commodity_from_key(val)
+            if canon:
+                return canon
+            norm = normalize_commodity(val)
+            if norm in _CANONICAL_COMMODITIES:
+                return norm
+    for v in d.values():
+        if isinstance(v, str):
+            norm = normalize_commodity(v)
+            if norm in _CANONICAL_COMMODITIES:
+                return norm
+    return ""
+
+
+def _entitlement_entry(d: dict):
+    """(canonical, entitled_kg, balance_kg) for an entitlement row.
+
+    Portal rows look like {comm_name_eng: "Atta", allocation_qty:
+    "1.000", bal_quantity_entitled: "0.000"} - entitled is the
+    allocation, never the (post-lifting) balance.
+    """
+    canon = _commodity_name_from_entry(d)
+    if not canon:
+        return "", None, None
+    entitled = _num_by_compact_keys(d, (
+        "allocationqty", "allotqty", "allomtqty", "allocationquantity",
+        "allottedqty", "entitledqty", "entitlementqty", "qty", "quantity",
+        "amount"))
+    bal = _num_by_compact_keys(d, (
+        "balquantityentitled", "balquantity", "balqtyentitled", "balqty",
+        "balancequantity", "balanceqty", "remainingqty", "remainingquantity"))
+    return canon, entitled, bal
+
+
+def _transaction_commodities(t: dict, entitled_availed: dict) -> dict:
+    """Availed kg per commodity for one transaction row.
+
+    Portal rows nest commodities under commoditylist[] with
+    comm_short names and mostly-null sale fields; the reliable
+    availed figure is allocation - balance from the entitlement
+    rows (entitled_availed). Sale/allot fields are fallbacks.
+    """
+    commodities: dict[str, float] = {}
+    nested: list[dict] = []
+    for k, v in t.items():
+        ck = _compact_key(k)
+        if isinstance(v, list) and ("commodity" in ck or ck in ("commlist", "commodities")):
+            nested.extend(x for x in v if isinstance(x, dict))
+        elif isinstance(v, dict) and "commodity" in ck:
+            nested.append(v)
+    for entry in nested:
+        canon = _commodity_name_from_entry(entry)
+        if not canon:
+            continue
+        if canon in entitled_availed:
+            commodities[canon] = entitled_availed[canon]
+            continue
+        qty = _num_by_compact_keys(entry, (
+            "availedqty", "availqty", "availedquantity", "availquantity",
+            "saleqty", "salequantity", "soldqty", "qty1", "recqty"))
+        if qty is None:
+            qty = _num_by_compact_keys(entry, (
+                "allotqty", "allomtqty", "allocationqty", "allottedqty",
+                "entitledqty"))
+        if qty is not None:
+            commodities[canon] = qty
+    if not nested:
+        commodities.update(_commodities_from_dict(t))
+    for canon, qty in entitled_availed.items():
+        commodities.setdefault(canon, qty)
+    return commodities
+
+
 def _find_dict_list(obj: dict, *needles) -> list[dict]:
     for k, v in obj.items():
         lk = _compact_key(k)
@@ -530,21 +632,28 @@ def _parse_sdms_json(obj: dict, rc_number: str):
 
     members = []
     for m in member_dicts:
-        name = _pick_str(m, ("membername", "member", "name"))
+        name = _pick_str(m, ("membernameen", "membername", "member", "name"))
         member_id = _pick_str(m, ("memberid", "beneficiaryid", "id"))
         if not name and not member_id:
             continue
         members.append(Member(
             sl_no=_pick_str(m, ("slno", "sno")) or str(len(members) + 1),
             name=name, member_id=member_id,
-            gender=_pick_str(m, ("gender",)),
-            status=_pick_str(m, ("status",)),
+            gender=_pick_str(m, ("gendertypegttypeid", "gender", "sex")),
+            status=_pick_str(m, ("status", "active")),
             uid=_pick_str(m, ("uid", "aadhaar")),
-            verification_status=_pick_str(m, ("verification", "verif")),
+            verification_status=_pick_str(m, ("kycuid", "verificationstatus", "verification", "verif")),
         ))
     entitlement: dict[str, float] = {}
+    entitled_availed: dict[str, float] = {}
     for d in entitlement_dicts:
-        entitlement.update(_commodities_from_dict(d))
+        canon, entitled_qty, bal_qty = _entitlement_entry(d)
+        if canon and entitled_qty is not None:
+            entitlement[canon] = entitled_qty
+            if bal_qty is not None:
+                entitled_availed[canon] = max(0.0, entitled_qty - bal_qty)
+        else:
+            entitlement.update(_commodities_from_dict(d))
     if not entitlement and heading_parts:
         try:
             hp = parse_result_html(" ".join(heading_parts),
@@ -559,33 +668,40 @@ def _parse_sdms_json(obj: dict, rc_number: str):
             sl_no=_pick_str(a, ("slno", "sno")) or str(len(authentications) + 1),
             fps_id=_pick_str(a, ("fpsid", "fps")),
             auth_type=_pick_str(a, ("authtype", "type", "authmode", "mode")),
-            member=_pick_str(a, ("membername", "member")),
-            error_code=_pick_str(a, ("errorcode", "code")),
+            member=_pick_str(a, ("membernameen", "membername", "member")),
+            error_code=_pick_str(a, ("responsecode", "errorcode", "code")),
             error_desc=_pick_str(a, ("errordesc", "errormessage", "error", "desc", "result")),
-            date=_pick_str(a, ("authdatetime", "transactiondate", "authdate", "datetime", "date", "timestamp")),
+            date=_pick_str(a, ("authtime", "authdatetime", "transactiondate", "authdate", "availdate", "datetime", "date", "time", "timestamp")),
             total_auth=_pick_str(a, ("totalauth", "total")),
         ))
     transactions = []
     for t in trans_dicts:
-        commodities = _commodities_from_dict(t)
-        member_name = _pick_str(t, ("membername", "member"))
+        commodities = _transaction_commodities(t, entitled_availed)
+        member_name = _pick_str(t, ("availedmembername", "membernameen", "membername", "member"))
         if not commodities and not member_name:
             continue
         transactions.append(Transaction(
             sl_no=_pick_str(t, ("slno", "sno")) or str(len(transactions) + 1),
             member=member_name,
-            availed_fps=_pick_str(t, ("fpsid", "fps")),
+            availed_fps=_pick_str(t, ("portfpsid", "fpsid", "fps")),
             allotted_month=_pick_str(t, ("allottedmonth", "month")),
             allotted_year=_pick_str(t, ("allottedyear", "year")),
-            avail_date=_pick_str(t, ("availdate", "transactiondate", "authdate", "datetime", "date")),
-            avail_type=_pick_str(t, ("availtype", "authtype", "type")),
+            avail_date=_pick_str(t, ("availdate", "authtime", "transactiondate", "authdate", "datetime", "date")),
+            avail_type=_pick_str(t, ("transstatus", "availtype", "authtype", "type", "status")),
             commodities=commodities,
         ))
     parsed = ParsedResult(
         rc_number=rc_number,
-        district=_rx(r"District\s*:\s*([A-Za-z][A-Za-z ]*?)(?=Taluk|FPS|Scheme|$)"),
-        taluk=_rx(r"Taluk\s*:\s*([A-Za-z][A-Za-z ]*?)(?=FPS|Scheme|$)"),
-        fps_id=_rx(r"FPS\s*Id\s*:\s*(\d+)"),
+        district=_rx(r"District\s*:\s*([A-Za-z][A-Za-z ]*?)(?=Taluk|FPS|Scheme|$)") or (
+            _pick_str(member_dicts[0], ("distnameen", "distname", "district"))
+            if member_dicts else ""),
+        taluk=_rx(r"Taluk\s*:\s*([A-Za-z][A-Za-z ]*?)(?=FPS|Scheme|$)") or (
+            _pick_str(member_dicts[0], ("afsonameen", "afsoname", "taluk"))
+            if member_dicts else ""),
+        fps_id=_rx(r"FPS\s*Id\s*:\s*(\d+)") or (
+            _pick_str(member_dicts[0], ("fpsid", "fps")) if member_dicts else ""
+        ) or (authentications[0].fps_id if authentications else "") or (
+            transactions[0].availed_fps if transactions else ""),
         fps_status=_rx(r"Status\s*:\s*(\w+)"),
         scheme=scheme,
         found=bool(members or entitlement),

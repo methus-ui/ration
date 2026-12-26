@@ -924,3 +924,93 @@ def test_parse_sdms_json_nested_and_unit_quantities():
     assert parsed.entitlement == {"Atta": 0.75, "PMF Rice": 10.0, "FRice": 14.25}
     assert parsed.transactions[0].commodities == {
         "Atta": 0.75, "PMF Rice": 10.0, "FRice": 14.25}
+
+
+def test_parse_sdms_json_exact_portal_shapes():
+    """Real portal excerpts (RC 011000250076): snake_case members,
+    allocation_qty entitlement, commoditylist transactions."""
+    import copy
+    import json as _json
+
+    from ration_check.browser_client import _parse_direct_response
+    from ration_check.logic import evaluate
+
+    member = {"member_id": "01100025007601", "rc_id": "011000250076",
+              "member_name_en": "Ghulam Mohammad Ganie", "mob_no": "8803934649",
+              "active": "Active", "scheme_short_name": "AAY", "uid": "seeded",
+              "fps_id": "100201300032", "gender_type_gt_type_id": "Male",
+              "dist_name_en": "Budgam", "afso_name_en": "Magam B",
+              "kyc_uid": "XXXX-XXXX-1415", "member_age": 46, "scheme_id": 2,
+              "fpsStatus": "NA", "shopType": "S"}
+    members = []
+    for i in range(5):
+        m = dict(member); m["member_id"] = f"0110002500760{i + 1}"
+        members.append(m)
+
+    def comm(short, allot):
+        return {"allot_month": 0, "allot_year": 0, "comm_code": 0,
+                "comm_name_en": None, "comm_name_ll": None,
+                "availed_qty": None, "unit_type": "Kg", "type_ll": None,
+                "scheme_id": 0, "scheme_desc": None, "comm_scheme": None,
+                "source_type": None, "comm_short": short,
+                "unit_type_scm": None, "comm_id": 7, "saleQty": None,
+                "allomtQty": 0.0, "total_cards": 0, "avail_cards": 0,
+                "avail_qty": None, "availed_per": None, "unit": None,
+                "qty_1": None, "alot_month": 0, "alot_year": 0,
+                "scheme_type": None, "scheme_name_en": None,
+                "comm_measure_unit": None, "scheme_short_name": None,
+                "rate": None, "zerocount": 0, "nonzerocount": 0,
+                "recqty": None, "allocation_type": None, "allot_qty": allot,
+                "sale_qty": None, "nfsasaleQty": 0.0, "statesaleQty": 0.0}
+
+    payload = {
+        "respcode": "200", "respmsg": "Success",
+        "benficaryMemberList": members,
+        "benficaryEntitlementList": [
+            {"comm_name_eng": "Atta", "unit_type": "Kg",
+             "allocation_qty": "1.000", "bal_quantity_entitled": "0.000",
+             "month_short_name": "December"},
+            {"comm_name_eng": "SAAY Rice", "unit_type": "Kg",
+             "allocation_qty": "15.000", "bal_quantity_entitled": "0.000",
+             "month_short_name": "December"},
+            {"comm_name_eng": "FRice", "unit_type": "Kg",
+             "allocation_qty": "34.000", "bal_quantity_entitled": "0.000",
+             "month_short_name": "December"}],
+        "benficaryAuthenticationsList": [
+            {"fps_id": "100201300032", "auth_type": "Fusion",
+             "response_code": "100", "error_desc": "Success",
+             "member_name_en": "Ghulam Mohammad Ganie",
+             "auth_time": "19-12-2026", "total": 2}],
+        "benficaryTransList": [
+            {"trans_status": "Bio", "port_fpsid": "100201300032",
+             "availed_member_name": "Ghulam Mohammad Ganie", "month": 12,
+             "year": 2026, "alot_month": 12, "alot_year": 2026,
+             "avail_date": "19-12-2026",
+             "commoditylist": [comm("Atta", 1.0), comm("SAAY Rice", 15.0),
+                               comm("FRice", 34.0)]}],
+    }
+    parsed, outcome = _parse_direct_response(_json.dumps(payload),
+                                             "011000250076")
+    assert outcome == "ok" and parsed.found
+    assert parsed.scheme == "AAY" and len(parsed.members) == 5
+    assert parsed.members[0].name == "Ghulam Mohammad Ganie"
+    assert parsed.fps_id == "100201300032" and parsed.district == "Budgam"
+    assert parsed.entitlement == {"Atta": 1.0, "SAAY Rice": 15.0,
+                                  "FRice": 34.0}
+    assert parsed.transactions[0].commodities == {
+        "Atta": 1.0, "SAAY Rice": 15.0, "FRice": 34.0}
+    assert parsed.transactions[0].avail_type == "Bio"
+    assert parsed.transactions[0].avail_date == "19-12-2026"
+    auth = parsed.authentications[0]
+    assert auth.error_code == "100" and auth.is_success
+    assert auth.date == "19-12-2026" and auth.auth_type == "Fusion"
+    assert evaluate(parsed)["verdict"] == "SUCCESS"
+
+    # Partial lift: balance still shows 10 kg of FRice -> availed 24.
+    partial = copy.deepcopy(payload)
+    partial["benficaryEntitlementList"][2]["bal_quantity_entitled"] = "10.000"
+    parsed2, outcome2 = _parse_direct_response(_json.dumps(partial),
+                                               "011000250076")
+    assert outcome2 == "ok"
+    assert parsed2.transactions[0].commodities["FRice"] == 24.0
+    assert evaluate(parsed2)["verdict"] == "PARTIAL"
