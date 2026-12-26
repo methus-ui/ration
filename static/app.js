@@ -4,7 +4,7 @@ const els = {
   numbers: $("numbers"), file: $("fileInput"), count: $("countLabel"),
   start: $("startBtn"), exportBtn: $("exportBtn"), exportXlsxBtn: $("exportXlsxBtn"),
   batchWrap: $("batchProgressWrap"), batchBar: $("batchBar"), batchStatus: $("batchStatus"),
-  batchSpinner: $("batchSpinner"),
+  batchSpinner: $("batchSpinner"), firstCardNote: $("firstCardNote"),
   inputCard: $("inputCard"),
   error: $("errorBox"), captchaCard: $("captchaCard"), captchaImg: $("captchaImg"),
   captchaInput: $("captchaInput"), captchaBtn: $("captchaBtn"), refreshBtn: $("refreshBtn"),
@@ -341,6 +341,7 @@ function showCaptchaStep(data) {
 function finishRun(finalResults) {
   if (Array.isArray(finalResults)) results = finalResults;
   if (els.batchSpinner) els.batchSpinner.hidden = true;
+  if (els.firstCardNote) els.firstCardNote.hidden = true;
   els.batchWrap.hidden = true;
   els.captchaCard.hidden = true;
   els.progressBar.style.width = "100%";
@@ -357,10 +358,9 @@ function updateBatch(doneCount, total, status, currentRc) {
   if (els.batchSpinner) els.batchSpinner.hidden = false;
   els.resultsCard.hidden = false;
   els.batchBar.style.width = `${total ? (doneCount / total) * 100 : 0}%`;
+  if (els.firstCardNote) els.firstCardNote.hidden = doneCount !== 0;
   let extra = "";
   if (currentRc) extra = ` Now checking ${currentRc}…`;
-  else if (!doneCount && status === "running")
-    extra = " Opening the portal for the first card in the background browser — this can take up to a minute, please wait…";
   els.batchStatus.textContent =
     `Checking ${doneCount} of ${total} card(s)… (${status}).${extra} ` +
     "Results appear as they complete. You can leave this tab open; export the finished list from the controls panel.";

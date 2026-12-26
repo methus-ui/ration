@@ -59,3 +59,11 @@ def test_no_check_service_on_mobile_and_checking_spinner():
     assert 'id="batchSpinner"' in html
     assert ".spinner" in css and "progressSlide" in css
     assert "batchSpinner" in js
+
+
+def test_first_card_loading_note():
+    html = _read("templates/index.html")
+    js = _read("static/app.js")
+    assert 'id="firstCardNote"' in html
+    assert "up to a minute" in html
+    assert "firstCardNote" in js

@@ -359,3 +359,5 @@ button, a, summary, .chip { touch-action: manipulation; -webkit-tap-highlight-co
 @media (prefers-reduced-motion: reduce) {
   .spinner, .progress-anim > div { animation: none; }
 }
+
+.first-card-note { margin: 2px 0 0; color: var(--brand-dark); font-weight: 600; }
