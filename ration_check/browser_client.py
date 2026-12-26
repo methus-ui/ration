@@ -30,6 +30,7 @@ sees an ordinary Chromium. Runs headless by default (invisible);
 from __future__ import annotations
 
 import asyncio
+import calendar
 import datetime
 import glob
 import json
@@ -46,6 +47,7 @@ from .client import (
     candidate_urls,
     discover_form,
 )
+from .logic import AuthRecord, Member, ParsedResult, Transaction, normalize_commodity
 from .parser import parse_result_html
 
 INSTALL_HINT = (
@@ -266,19 +268,35 @@ def _direct_payloads(rc_number: str, month: str | None, year: str | None) -> lis
 
     PC evidence: /Epos_Spring/sdms/SRC_Trans_Int rejects
     form-urlencoded ("Content type ... not supported") - page JS
-    posts JSON. Field names follow the form (rc_no/captcha) and the
-    camelCase style of other portal endpoints (fpsId, month, year).
+    posts JSON, and replies {"respcode": ..., "beneficaryMemberList":
+    ...}. Month/year are required (500 "Invalid month parameter"
+    without). The exact RC key is confirmed from captured POSTDATA
+    logs; variants cover the plausible spellings until then.
     """
     my: dict[str, str] = {}
     if month:
         my["month"] = month
     if year:
         my["year"] = year
-    return [
+    month_name = ""
+    try:
+        month_name = calendar.month_name[int(month)] if month else ""
+    except Exception:
+        month_name = ""
+    payloads = [
         {"rc_no": rc_number, "captcha": "123456", **my},
         {"rcNo": rc_number, "captcha": "123456", **my},
-        {"rc_no": rc_number, "captcha": "123456"},
+        {"rc": rc_number, "captcha": "123456", **my},
+        {"rcNumber": rc_number, "captcha": "123456", **my},
+        {"rc_no": rc_number, "captchaText": "123456", **my},
     ]
+    if month_name:
+        payloads.append({"rc_no": rc_number, "captcha": "123456",
+                         "monthName": month_name, "year": year})
+        payloads.append({"rcNo": rc_number, "captcha": "123456",
+                         "monthName": month_name, "year": year})
+    payloads.append({"rc_no": rc_number, "captcha": "123456"})
+    return payloads
 
 
 def _html_fragments(text: str) -> list[str]:
@@ -304,8 +322,188 @@ def _html_fragments(text: str) -> list[str]:
     return frags
 
 
+def _compact_key(key) -> str:
+    return re.sub(r"[^a-z0-9]", "", str(key).lower())
+
+
+def _pick_str(d: dict, needles) -> str:
+    lowered = {_compact_key(k): v for k, v in d.items()}
+    for n in needles:
+        nn = _compact_key(n)
+        if nn in lowered:
+            v = lowered[nn]
+            return "" if v is None else str(v)
+    for n in needles:
+        nn = _compact_key(n)
+        for lk, v in lowered.items():
+            if nn and nn in lk:
+                return "" if v is None else str(v)
+    return ""
+
+
+def _pick_num(d: dict, needles):
+    raw = _pick_str(d, needles).replace(",", "")
+    try:
+        return float(raw)
+    except Exception:
+        return None
+
+
+def _commodity_from_key(key: str) -> str:
+    c = _compact_key(key)
+    if "saay" in c:
+        return "SAAY Rice"
+    if "pmf" in c:
+        return "PMF Rice"
+    if "frice" in c:
+        return "FRice"
+    if "atta" in c:
+        return "Atta"
+    return ""
+
+
+def _commodities_from_dict(d: dict) -> dict:
+    """{commodity: kg} from either {atta: 1} or {commodity: Atta, qty: 1}."""
+    out: dict[str, float] = {}
+    for k, v in d.items():
+        canon = _commodity_from_key(str(k))
+        if not canon:
+            continue
+        try:
+            out[canon] = float(str(v).replace(",", ""))
+        except Exception:
+            continue
+    if not out:
+        name_val = _pick_str(d, ("commodityname", "commodity", "itemname", "item"))
+        canon = _commodity_from_key(name_val)
+        if not canon and name_val:
+            norm = normalize_commodity(name_val)
+            if norm in ("Atta", "PMF Rice", "SAAY Rice", "FRice"):
+                canon = norm
+        qty = _pick_num(d, ("quantity", "qty", "amount", "kg", "value",
+                            "entitlement", "availqty"))
+        if canon and qty is not None:
+            out[canon] = qty
+    return out
+
+
+def _find_dict_list(obj: dict, *needles) -> list[dict]:
+    for k, v in obj.items():
+        lk = _compact_key(k)
+        if any(n in lk for n in needles):
+            if isinstance(v, list):
+                return [x for x in v if isinstance(x, dict)]
+            if isinstance(v, dict):
+                return [v]
+            return []
+    return []
+
+
+def _parse_sdms_json(obj: dict, rc_number: str):
+    """Parse a Beneficiary JSON reply -> (ParsedResult, outcome).
+
+    outcome: "ok" (parsed results), "notfound" (respcode 204 /
+    "No data found"), "unparsed" (success-shaped reply whose inner
+    shape we could not map yet - caller prints it verbatim).
+    """
+    respcode = str(obj.get("respcode", "")).strip()
+    respmsg = str(obj.get("respmsg", "") or "")
+    member_dicts = _find_dict_list(obj, "memberlist")
+    entitlement_dicts = _find_dict_list(obj, "entitlementlist")
+    auth_dicts = _find_dict_list(obj, "authenticationlist", "authlist")
+    trans_dicts = _find_dict_list(obj, "translist", "transactionlist")
+    if respcode == "204" or (not any([member_dicts, entitlement_dicts])
+                             and "no data" in respmsg.lower()):
+        return ParsedResult(rc_number=rc_number, found=False), "notfound"
+
+    headings = " ".join(
+        str(v) for k, v in obj.items()
+        if "heading" in str(k).lower() and isinstance(v, str))
+
+    def _rx(pattern):
+        m = re.search(pattern, headings, re.I)
+        return m.group(1).strip() if m else ""
+
+    members = []
+    for m in member_dicts:
+        name = _pick_str(m, ("membername", "member", "name"))
+        member_id = _pick_str(m, ("memberid", "beneficiaryid", "id"))
+        if not name and not member_id:
+            continue
+        members.append(Member(
+            sl_no=_pick_str(m, ("slno", "sno")) or str(len(members) + 1),
+            name=name, member_id=member_id,
+            gender=_pick_str(m, ("gender",)),
+            status=_pick_str(m, ("status",)),
+            uid=_pick_str(m, ("uid", "aadhaar")),
+            verification_status=_pick_str(m, ("verification", "verif")),
+        ))
+    entitlement: dict[str, float] = {}
+    for d in entitlement_dicts:
+        entitlement.update(_commodities_from_dict(d))
+    authentications = []
+    for a in auth_dicts:
+        authentications.append(AuthRecord(
+            sl_no=_pick_str(a, ("slno", "sno")) or str(len(authentications) + 1),
+            fps_id=_pick_str(a, ("fpsid", "fps")),
+            auth_type=_pick_str(a, ("authtype", "type", "authmode", "mode")),
+            member=_pick_str(a, ("membername", "member")),
+            error_code=_pick_str(a, ("errorcode", "code")),
+            error_desc=_pick_str(a, ("errordesc", "errormessage", "error", "desc", "result")),
+            date=_pick_str(a, ("authdate", "date")),
+            total_auth=_pick_str(a, ("totalauth", "total")),
+        ))
+    transactions = []
+    for t in trans_dicts:
+        commodities = _commodities_from_dict(t)
+        member_name = _pick_str(t, ("membername", "member"))
+        if not commodities and not member_name:
+            continue
+        transactions.append(Transaction(
+            sl_no=_pick_str(t, ("slno", "sno")) or str(len(transactions) + 1),
+            member=member_name,
+            availed_fps=_pick_str(t, ("fpsid", "fps")),
+            allotted_month=_pick_str(t, ("allottedmonth", "month")),
+            allotted_year=_pick_str(t, ("allottedyear", "year")),
+            avail_date=_pick_str(t, ("availdate", "date")),
+            avail_type=_pick_str(t, ("availtype", "authtype", "type")),
+            commodities=commodities,
+        ))
+    parsed = ParsedResult(
+        rc_number=rc_number,
+        district=_rx(r"District\s*:\s*([A-Za-z][A-Za-z ]*?)(?=Taluk|FPS|Scheme|$)"),
+        taluk=_rx(r"Taluk\s*:\s*([A-Za-z][A-Za-z ]*?)(?=FPS|Scheme|$)"),
+        fps_id=_rx(r"FPS\s*Id\s*:\s*(\d+)"),
+        fps_status=_rx(r"Status\s*:\s*(\w+)"),
+        scheme=_rx(r"Scheme\s*:\s*([A-Za-z0-9]+)"),
+        found=bool(members or entitlement),
+        members=members, entitlement=entitlement,
+        authentications=authentications, transactions=transactions,
+    )
+    if not parsed.found:
+        return parsed, "unparsed"
+    return parsed, "ok"
+
+
 def _parse_direct_response(text: str, rc_number: str):
-    """Parse a directpost response: raw HTML, or HTML inside JSON."""
+    """Parse a directpost response -> (ParsedResult, outcome).
+
+    outcome: "ok", "notfound", "unparsed" (JSON success we could not
+    map yet), or "captcha". Handles raw HTML, HTML inside JSON, and
+    the portal's Beneficiary JSON (beneficary*List fields).
+    """
+    stripped = (text or "").strip()
+    if stripped.startswith("{") or stripped.startswith("["):
+        try:
+            obj = json.loads(stripped)
+        except Exception:
+            obj = None
+        if isinstance(obj, dict) and any(
+                "respcode" in _compact_key(k)
+                or "beneficary" in _compact_key(k)
+                or "beneficiary" in _compact_key(k) for k in obj):
+            return _parse_sdms_json(obj, rc_number)
+
     def _try_parse(chunk: str):
         try:
             return parse_result_html(chunk, rc_number_hint=rc_number)
@@ -314,19 +512,19 @@ def _parse_direct_response(text: str, rc_number: str):
 
     parsed = _try_parse(text)
     if parsed is not None and parsed.found:
-        return parsed
+        return parsed, "ok"
     for frag in _html_fragments(text):
         other = _try_parse(frag)
         if other is None:
             continue
         if other.found:
-            return other
+            return other, "ok"
         if other.captcha_error:
             parsed = other
     if parsed is None:
         parsed = _try_parse("") or parse_result_html(
             "", rc_number_hint=rc_number)
-    return parsed
+    return parsed, ("captcha" if parsed.captcha_error else "notfound")
 
 
 async def _page_month_year(page):
@@ -1135,7 +1333,13 @@ class BrowserEposClient:
         try:
             req = response.request
             if req.resource_type in ("xhr", "fetch"):
-                self._xhr_log.append(f"{response.status} {response.url}"[:180])
+                entry = f"{response.status} {response.url}"[:180]
+                if "sdms" in response.url:
+                    try:
+                        entry += f" POSTDATA={(req.post_data or '')[:500]}"
+                    except Exception:
+                        pass
+                self._xhr_log.append(entry)
         except Exception:
             pass
 
@@ -1199,6 +1403,9 @@ class BrowserEposClient:
             if key in seen:
                 continue
             seen.add(key)
+            if kind == "json":
+                print(f"[browser] directpost try: {url} payload={payload}",
+                      flush=True)
             try:
                 if kind == "json":
                     resp = await self._context.request.post(
@@ -1222,22 +1429,31 @@ class BrowserEposClient:
                       flush=True)
                 saw_http_error = True
                 continue
-            parsed = _parse_direct_response(text, rc_number)
+            parsed, outcome = _parse_direct_response(text, rc_number)
             print(f"[browser] directpost outcome: url={url} kind={kind} "
-                  f"status={status_code} found={parsed.found} "
-                  f"captcha_error={parsed.captcha_error}", flush=True)
-            if parsed.found and not parsed.captcha_error:
+                  f"status={status_code} outcome={outcome} "
+                  f"found={parsed.found} captcha_error={parsed.captcha_error}",
+                  flush=True)
+            if outcome == "ok":
                 return "ok", parsed
+            snippet = " ".join(re.sub(r"<[^>]+>", " ", text).split())[:300]
+            if outcome == "unparsed":
+                # Success-shaped reply in an unmapped shape: print it
+                # verbatim (one paste maps it exactly), then fall back
+                # to the DOM/OCR path for this card.
+                print(f"[browser] directpost UNPARSED JSON payload: "
+                      f"{text[:4000]}", flush=True)
+                saw_captcha_error = True
+                last_parsed = parsed
+                break
             if status_code >= 400:
                 saw_http_error = True
-            elif parsed.captcha_error:
+            elif outcome == "captcha" or parsed.captcha_error:
                 saw_captcha_error = True
             else:
                 saw_notfound200 = True
-            if parsed.captcha_error or not parsed.found:
-                snippet = " ".join(re.sub(r"<[^>]+>", " ", text).split())[:300]
-                print(f"[browser] directpost rejected snippet: {snippet!r}",
-                      flush=True)
+            print(f"[browser] directpost rejected snippet: {snippet!r}",
+                  flush=True)
             last_parsed = parsed
             if saw_captcha_error:
                 break  # definitive: same code against other variants too

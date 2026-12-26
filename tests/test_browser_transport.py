@@ -673,7 +673,9 @@ def test_direct_payloads_shape():
     assert payloads[0] == {"rc_no": "011000250089", "captcha": "123456",
                            "month": "12", "year": "2026"}
     assert payloads[1]["rcNo"] == "011000250089"
-    assert payloads[2] == {"rc_no": "011000250089", "captcha": "123456"}
+    assert payloads[2]["rc"] == "011000250089"
+    assert any(p.get("monthName") == "December" for p in payloads)
+    assert payloads[-1] == {"rc_no": "011000250089", "captcha": "123456"}
 
 
 def test_parse_direct_response_json_wrapped_html():
@@ -682,7 +684,70 @@ def test_parse_direct_response_json_wrapped_html():
     from ration_check.browser_client import _parse_direct_response
 
     sample = _load("sample_result.html")
-    parsed = _parse_direct_response(_json.dumps({"data": {"html": sample}}),
-                                    "011000250386")
+    parsed, outcome = _parse_direct_response(
+        _json.dumps({"data": {"html": sample}}), "011000250386")
+    assert outcome == "ok"
     assert parsed.found
     assert parsed.rc_number == "011000250386"
+
+
+def test_parse_sdms_json_aay_success():
+    import json as _json
+
+    from ration_check.browser_client import _parse_direct_response
+    from ration_check.logic import evaluate
+
+    payload = {
+        "respcode": "200", "respmsg": "Success",
+        "beneficaryMemberHeading": (
+            "District : Budgam Taluk : Magam B FPS Id : 100201300032 "
+            "Status : online Scheme : AAY"),
+        "beneficaryMemberList": [
+            {"slNo": 1, "memberName": "Firdous Ahmad Dar",
+             "memberId": "01100025008908", "gender": "Male",
+             "status": "Active", "uid": "seeded",
+             "verificationStatus": "XXXX-XXXX-1162"},
+            {"slNo": 2, "memberName": "Tahjid Bashir",
+             "memberId": "01100025008906", "gender": "Female",
+             "status": "Active", "uid": "seeded",
+             "verificationStatus": "XXXX-XXXX-6389"},
+            {"slNo": 3, "memberName": "Javid Ahmad Dar",
+             "memberId": "01100025008905", "gender": "Male",
+             "status": "Active", "uid": "seeded",
+             "verificationStatus": "XXXX-XXXX-2557"},
+            {"slNo": 4, "memberName": "Shagufta Nabi",
+             "memberId": "01100025008909", "gender": "Female",
+             "status": "Active", "uid": "seeded",
+             "verificationStatus": "XXXX-XXXX-6229"},
+        ],
+        "beneficaryEntitlementHeading": "Entitlement for RC :011000250089",
+        "beneficaryEntitlementList": [{"atta": 1.0, "saayRice": 35.0, "fRice": 34.0}],
+        "beneficaryAuthenticationHeading": "Authentications",
+        "beneficaryAuthenticationList": [
+            {"slNo": 1, "fpsId": "100201300032", "authType": "Bio",
+             "memberName": "Firdous Ahmad Dar", "errorCode": "100",
+             "errorDesc": "Success", "date": "25-12-2026", "totalAuth": "2"}],
+        "beneficaryTransHeading": "Transaction Details",
+        "beneficaryTransList": [
+            {"slNo": 1, "memberName": "Firdous Ahmad Dar",
+             "fpsId": "100201300032", "month": "December", "year": "2026",
+             "date": "25-12-2026", "availType": "Bio",
+             "atta": 1, "saayRice": 35, "fRice": 34}],
+    }
+    parsed, outcome = _parse_direct_response(_json.dumps(payload), "011000250089")
+    assert outcome == "ok" and parsed.found
+    assert parsed.scheme == "AAY"
+    assert len(parsed.members) == 4
+    assert parsed.entitlement == {"Atta": 1.0, "SAAY Rice": 35.0, "FRice": 34.0}
+    assert evaluate(parsed, source="live")["verdict"] == "SUCCESS"
+
+
+def test_parse_sdms_json_no_data():
+    import json as _json
+
+    from ration_check.browser_client import _parse_direct_response
+
+    payload = {"respcode": "204", "respmsg": "No data found",
+               "beneficaryMemberList": None, "beneficaryEntitlementList": None}
+    parsed, outcome = _parse_direct_response(_json.dumps(payload), "011000250076")
+    assert outcome == "notfound" and not parsed.found
