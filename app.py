@@ -149,7 +149,8 @@ def _run_auto(job: dict, solver: str, captcha_text: str) -> dict:
     """Server-side loop for auto modes over the whole queue.
 
     Strategy per card: "directpost" first (POST the live form from
-    the browser context, bypassing the page's JS submit handler -
+    the browser context in a fresh session, bypassing the page's
+    JS submit handler and the stored-captcha check -
     PC evidence: clicks never reach the server, page JS intercepts
     and blocks wrong captchas), then OCR the captcha screenshot
     via normal clicks.

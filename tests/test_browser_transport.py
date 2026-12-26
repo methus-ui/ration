@@ -655,3 +655,12 @@ def test_embedded_captcha_candidates():
     assert "captcha" not in found
     assert _embedded_captcha_candidates("<p>nothing here</p>") == []
     assert _embedded_captcha_candidates("") == []
+
+
+def test_sdms_endpoint_derivation():
+    from ration_check.browser_client import _sdms_endpoint
+
+    assert _sdms_endpoint("https://epos.jk.gov.in/SRC_Trans_Int") == \
+        "https://epos.jk.gov.in/Epos_Spring/sdms/SRC_Trans_Int"
+    assert _sdms_endpoint("") == ""
+    assert _sdms_endpoint("not a url") == ""

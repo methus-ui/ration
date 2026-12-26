@@ -246,6 +246,19 @@ def _embedded_captcha_candidates(html: str) -> list[str]:
     return found[:8]
 
 
+def _sdms_endpoint(url: str) -> str:
+    """Spring submit endpoint seen in PC XHR logs during real submits."""
+    try:
+        from urllib.parse import urlparse
+
+        parsed = urlparse(url or "")
+        if parsed.scheme and parsed.netloc:
+            return f"{parsed.scheme}://{parsed.netloc}/Epos_Spring/sdms/SRC_Trans_Int"
+    except Exception:
+        pass
+    return ""
+
+
 class BrowserEposClient:
     """Drives a real Chromium through the same form the HTTP client uses."""
 
@@ -1037,9 +1050,14 @@ class BrowserEposClient:
     async def _submit_direct(self, page, form, rc_number: str):
         """POST the live form via the context request API (no page JS).
 
-        Returns (status, ParsedResult) like _submit. The submitted
-        captcha value is arbitrary: page-JS validation is bypassed,
-        so only a server-side check (if any) can still reject it.
+        Fresh-session variant: cookies are cleared first, so the POST
+        arrives in a server session that never fetched a captcha
+        image (the state of the user's everyday browser, where any
+        code passes). Tries the discovered form action, then the
+        Spring endpoint /Epos_Spring/sdms/SRC_Trans_Int seen in PC
+        XHR logs during real submits.
+
+        Returns (status, ParsedResult) like _submit.
         """
         data: dict = {}
         try:
@@ -1072,34 +1090,52 @@ class BrowserEposClient:
         print(f"[browser] directpost: {method} {form.action_url} "
               f"fields={sorted(data)[:14]}", flush=True)
         try:
-            if method == "GET":
-                resp = await self._context.request.get(
-                    form.action_url, params=data,
-                    headers={"Referer": page.url}, timeout=15000)
-            else:
-                resp = await self._context.request.post(
-                    form.action_url, form=data,
-                    headers={"Referer": page.url}, timeout=15000)
-            text = await resp.text()
-            status_code = resp.status
-        except Exception as exc:
-            raise EposError(f"Direct form POST failed: {exc}") from exc
-        parsed = parse_result_html(text, rc_number_hint=rc_number)
-        print(f"[browser] directpost outcome: status={status_code} "
-              f"found={parsed.found} captcha_error={parsed.captcha_error}",
-              flush=True)
-        if parsed.captcha_error:
-            # Refresh the on-page form so a following OCR attempt
-            # screenshots an image matching the current session.
+            await self._context.clear_cookies()
+            print("[browser] directpost: cookies cleared (fresh session; "
+                  "no captcha image fetched in it)", flush=True)
+        except Exception:
+            pass
+        urls: list[str] = []
+        for url in (form.action_url, _sdms_endpoint(form.action_url or page.url)):
+            if url and url not in urls:
+                urls.append(url)
+        saw_captcha_error = False
+        last_parsed = None
+        for url in urls:
             try:
-                await page.goto(page.url, wait_until="domcontentloaded",
-                                timeout=8000)
-            except Exception:
-                pass
-            return "captcha_failed", parsed
-        if not parsed.found:
-            return "not_found", parsed
-        return "ok", parsed
+                if method == "GET":
+                    resp = await self._context.request.get(
+                        url, params=data,
+                        headers={"Referer": page.url}, timeout=15000)
+                else:
+                    resp = await self._context.request.post(
+                        url, form=data,
+                        headers={"Referer": page.url}, timeout=15000)
+                text = await resp.text()
+                status_code = resp.status
+            except Exception as exc:
+                print(f"[browser] directpost ERROR {url}: {exc}", flush=True)
+                continue
+            parsed = parse_result_html(text, rc_number_hint=rc_number)
+            print(f"[browser] directpost outcome: url={url} status={status_code} "
+                  f"found={parsed.found} captcha_error={parsed.captcha_error}",
+                  flush=True)
+            if parsed.captcha_error or not parsed.found:
+                snippet = " ".join(re.sub(r"<[^>]+>", " ", text).split())[:300]
+                print(f"[browser] directpost rejected snippet: {snippet!r}",
+                      flush=True)
+            if parsed.found and not parsed.captcha_error:
+                return "ok", parsed
+            saw_captcha_error = saw_captcha_error or parsed.captcha_error
+            last_parsed = parsed
+        # Refresh the on-page form so a following OCR attempt
+        # screenshots an image matching the current session.
+        try:
+            await page.goto(page.url, wait_until="domcontentloaded",
+                            timeout=8000)
+        except Exception:
+            pass
+        return ("captcha_failed" if saw_captcha_error else "not_found"), last_parsed
 
     def fetch_captcha(self) -> CaptchaChallenge:
         return self._call(self._fetch_captcha())
