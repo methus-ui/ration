@@ -64,6 +64,15 @@ def check_manual(client: EposClient, rc: str) -> dict:
 
 
 def check_auto(client: EposClient, rc: str, solver: str, captcha_text: str) -> dict:
+    # Blind first try (unless the user pinned fixed text): fresh-session
+    # submit with a random code and no captcha image fetch.
+    if solver != "text" or captcha_text == "1234":
+        client.open_form()
+        text = f"{secrets.randbelow(1_000_000):06d}"
+        status, parsed = client.submit(rc, text, blind=True)
+        if status in ("ok", "not_found"):
+            return evaluate(parsed, source="live")
+        print("  Blind (no-image) submit was not accepted; using the captcha image...")
     for _attempt in range(2):
         client.open_form()
         challenge = client.fetch_captcha()

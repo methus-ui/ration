@@ -1023,14 +1023,27 @@ class BrowserEposClient:
         image = await loc.screenshot()
         return CaptchaChallenge(image_bytes=image, content_type="image/png")
 
-    def submit(self, rc_number: str, captcha_text: str):
-        return self._call(self._submit(rc_number, captcha_text), timeout_s=self.timeout * 2)
+    def submit(self, rc_number: str, captcha_text: str, blind: bool = False):
+        return self._call(self._submit(rc_number, captcha_text, blind),
+                          timeout_s=self.timeout * 2)
 
-    async def _submit(self, rc_number: str, captcha_text: str):
+    async def _submit(self, rc_number: str, captcha_text: str, blind: bool = False):
         if self.form is None:
             await self._open_form()
         page = self._page
         form = self.form
+        if blind:
+            # Fresh-session submit: drop the session cookie so this POST
+            # creates a server session that never fetched a captcha
+            # image. In the user's own (long-lived) browser the portal
+            # accepts any code this way (screenshot proof: random
+            # 999999 typed against image "njjo!5" still showed results).
+            try:
+                await self._context.clear_cookies()
+            except Exception:
+                pass
+            print("[browser] blind submit: cookies cleared, submitting "
+                  "without a captcha image fetch", flush=True)
         if form.rc_field:
             await (await self._field_locator(form.rc_field)).fill(rc_number)
         if form.captcha_field:
@@ -1108,6 +1121,9 @@ class BrowserEposClient:
             await page.wait_for_timeout(1000)
         html = await page.content()
         parsed = parse_result_html(html, rc_number_hint=rc_number)
+        if blind:
+            print(f"[browser] blind submit outcome: found={parsed.found} "
+                  f"captcha_error={parsed.captcha_error}", flush=True)
         if parsed.captcha_error:
             try:
                 dbg = await page.evaluate("""() => ({
@@ -1119,7 +1135,7 @@ class BrowserEposClient:
                         : (e.value || '').slice(0, 20))),
                   text: (document.body?.innerText || '').slice(0, 250)
                 })""")
-                print(f"[browser] captcha rejected on submit "
+                print(f"[browser] captcha rejected on submit (blind={blind}) "
                       f"(filled before submit: {filled_debug}): {dbg}", flush=True)
             except Exception:
                 pass

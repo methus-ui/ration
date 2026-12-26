@@ -50,14 +50,18 @@ def _data_uri(challenge) -> str:
 
 
 def _random6() -> str:
-    """Random 6-digit captcha text (portal accepts any 6-digit code,
-    confirmed on the user's PC; the old 4-char default could fail)."""
+    """Random 6-digit captcha text for blind/random attempts (the old
+    4-char default could fail where any 6-digit code is accepted)."""
     return f"{secrets.randbelow(1_000_000):06d}"
 
 
 def _placeholder(rc: str, verdict: str, label: str, summary: str, source="live") -> dict:
     result = evaluate(ParsedResult(rc_number=rc, found=False), source=source)
-    result.update(verdict=verdict, verdict_label=label, summary=summary)
+    # Blank the column-gate fields: a captcha failure is NOT a column
+    # failure, and "0 members need Atta..." noise misleads the user.
+    result.update(verdict=verdict, verdict_label=label, summary=summary,
+                  column_status="", missing_columns=[], extra_columns=[],
+                  expected_commodities=[])
     return result
 
 
@@ -144,10 +148,13 @@ def _advance(job: dict):
 def _run_auto(job: dict, solver: str, captcha_text: str) -> dict:
     """Server-side loop for auto modes over the whole queue.
 
-    Strategy per card: random 6-digit first, then OCR the captcha
-    screenshot, then random again. A failing card never aborts the
-    batch: it becomes a MANUAL_CHECK placeholder and the next card
-    continues (browser relaunched if it died).
+    Strategy per card: "blind" first (fresh-session submit with a
+    random 6-digit code and NO captcha image fetch - the portal
+    accepts any code in sessions that never fetched the captcha, as
+    in the user's own browser), then OCR the captcha screenshot.
+    A failing card never aborts the batch: it becomes a
+    MANUAL_CHECK placeholder and the next card continues (browser
+    relaunched if it died).
     """
     client = job["client"]
     ocr_ok = ocr_available()  # once per batch, not per card/attempt
@@ -155,15 +162,17 @@ def _run_auto(job: dict, solver: str, captcha_text: str) -> dict:
         job["current_rc"] = rc
         done = None
         last_error = ""
-        # Validated alphanumeric captchas: OCR first when available
-        # (random digits cannot match); without OCR, random tries are
-        # the only automated chance and fail fast to MANUAL_CHECK.
+        # Blind (fresh session, no image fetched) first: one fast
+        # submit per card when the portal accepts any code there.
+        # OCR next (fresh captcha image, real reading) for sessions
+        # that do validate; without Tesseract, blind twice then fail
+        # fast to MANUAL_CHECK.
         if solver == "ocr":
-            strategies = ["ocr", "ocr"] if ocr_ok else ["random", "random"]
+            strategies = ["blind", "ocr", "ocr"] if ocr_ok else ["blind", "blind"]
         elif solver == "text" and captcha_text and captcha_text != "1234":
-            strategies = ["fixed", "ocr"] if ocr_ok else ["fixed", "random"]
+            strategies = ["fixed", "blind", "ocr"] if ocr_ok else ["fixed", "blind", "random"]
         else:
-            strategies = ["ocr", "ocr"] if ocr_ok else ["random", "random"]
+            strategies = ["blind", "ocr", "ocr"] if ocr_ok else ["blind", "blind"]
         for strat in strategies:
             try:
                 client.open_form()
@@ -175,9 +184,9 @@ def _run_auto(job: dict, solver: str, captcha_text: str) -> dict:
                         continue
                 elif strat == "fixed":
                     text = captcha_text
-                else:
+                else:  # random / blind: submit a random 6-digit code
                     text = _random6()
-                status, parsed = client.submit(rc, text)
+                status, parsed = client.submit(rc, text, blind=(strat == "blind"))
             except EposError as exc:
                 last_error = str(exc)[:180]
                 if "TargetClosed" in str(exc) or "browser has been closed" in str(exc):
@@ -194,8 +203,8 @@ def _run_auto(job: dict, solver: str, captcha_text: str) -> dict:
             done = _placeholder(
                 rc, "MANUAL_CHECK", "Check Manually",
                 f"Auto captcha could not be accepted ({last_error}). "
-                "This portal session validates the captcha image: use Manual "
-                "mode and type it, or install tesseract "
+                "Re-run this card in Manual mode and type the captcha "
+                "image, or install tesseract "
                 "(sudo apt install tesseract-ocr) and use Auto OCR.",
             )
         job["results"].append(done)

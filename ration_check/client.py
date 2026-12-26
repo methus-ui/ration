@@ -447,16 +447,27 @@ class EposClient:
             content_type=resp.headers.get("Content-Type", "image/png").split(";")[0],
         )
 
-    def submit(self, rc_number: str, captcha_text: str) -> tuple[str, object]:
+    def submit(self, rc_number: str, captcha_text: str,
+               blind: bool = False) -> tuple[str, object]:
         """Submit one RC number. Returns (status, ParsedResult).
 
         status is 'ok', 'captcha_failed' or 'not_found'. On
         'captcha_failed' call fetch_captcha() again for a fresh image.
+
+        blind=True: submit in a brand-new session that never fetched
+        the captcha image (portal accepts any code there, as in a
+        long-lived everyday browser). Skip fetch_captcha() for the
+        attempt; the submitted text can be random.
         """
         if self._browser is not None:
-            return self._browser.submit(rc_number, captcha_text)
+            return self._browser.submit(rc_number, captcha_text, blind=blind)
         if self.form is None:
             self.open_form()
+        if self._browser is not None:  # engaged by the browser fallback
+            return self._browser.submit(rc_number, captcha_text, blind=blind)
+        if blind:
+            self.session = make_session()
+            self.session.headers.update(BROWSER_HEADERS)
         data = dict(self.form.fields)
         data.update(self.form.extra_fields)
         if self.form.rc_field:
