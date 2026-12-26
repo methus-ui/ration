@@ -26,7 +26,7 @@ def _six_member_family():  # 8 members for the >7 demo
 
 
 def demo_results() -> list[dict]:
-    """Return evaluated verdict dicts for the three demo cards."""
+    """Return evaluated verdict dicts for the demo cards."""
     results = []
 
     # --- 1. Screenshot example: 3 members, all 3 commodities, SUCCESS ---
@@ -116,4 +116,33 @@ def demo_results() -> list[dict]:
         ],
     )
     results.append(evaluate(p4, source="demo"))
+
+    # --- 5. AAY scheme screenshot example: 7 members, SAAY Rice -----------
+    aay_names = [
+        ("Firdous Ahmad Dar", "Male", "01100025008908", "XXXX-XXXX-1162"),
+        ("Tahjid Bashir", "Female", "01100025008906", "XXXX-XXXX-6389"),
+        ("Javid Ahmad Dar", "Male", "01100025008905", "XXXX-XXXX-2557"),
+        ("Shagufta Nabi", "Female", "01100025008909", "XXXX-XXXX-6229"),
+        ("Fareeda Bano", "Female", "01100025008902", "XXXX-XXXX-4140"),
+        ("Shabir Ahmad Dar", "Male", "01100025008903", "XXXX-XXXX-4816"),
+        ("Bashir Ahmad Dar", "Male", "01100025008901", "XXXX-XXXX-5407"),
+    ]
+    members5 = [
+        Member(str(i + 1), name, mid, g, "Active", "seeded", uid)
+        for i, (name, g, mid, uid) in enumerate(aay_names)
+    ]
+    p5 = ParsedResult(
+        rc_number="011000250089", district="Budgam", taluk="Magam B",
+        fps_id="100201300032", fps_status="online", scheme="AAY", found=True,
+        members=members5,
+        entitlement={"Atta": 1.0, "SAAY Rice": 35.0, "FRice": 34.0},
+        authentications=[
+            AuthRecord("1", "100201300032", "Bio", "Firdous Ahmad Dar", "100", "Success", "25-12-2026", "2")
+        ],
+        transactions=[
+            Transaction("1", "Firdous Ahmad Dar", "100201300032", "December", "2026",
+                        "25-12-2026", "Bio", {"Atta": 1.0, "SAAY Rice": 35.0, "FRice": 34.0})
+        ],
+    )
+    results.append(evaluate(p5, source="demo"))
     return results

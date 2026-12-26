@@ -11,6 +11,10 @@ Rules (as requested by the user, from the J&K ePOS portal layout):
   ``Atta`` and ``FRice``.
 * Household with **7 or fewer members** -> three columns are checked:
   ``Atta``, ``PMF Rice`` and ``FRice``.
+* **AAY scheme** households with **more than 3 members** -> three columns:
+  ``Atta``, ``SAAY Rice`` and ``FRice`` (AAY entitlement columns, confirmed
+  from a real portal screenshot: Atta 1 kg, SAAY Rice 35 kg, FRice 34 kg
+  for a 7-member AAY card). AAY with 3 or fewer members -> Atta + FRice.
 
 The checker always cross-verifies every commodity that the portal shows
 in the *Entitlement* table against what appears under *Avail.Commodity*
@@ -42,6 +46,8 @@ _CANONICAL = {
     "atta": "Atta",
     "pmf rice": "PMF Rice",
     "pmfrice": "PMF Rice",
+    "saay rice": "SAAY Rice",
+    "saayrice": "SAAY Rice",
     "frice": "FRice",
     "fice": "FRice",
     "f rice": "FRice",
@@ -49,7 +55,7 @@ _CANONICAL = {
 }
 
 # Order in which commodities are reported first.
-COMMODITY_ORDER = ["Atta", "PMF Rice", "FRice"]
+COMMODITY_ORDER = ["Atta", "PMF Rice", "SAAY Rice", "FRice"]
 
 
 def normalize_commodity(raw: str) -> str:
@@ -141,8 +147,18 @@ class ParsedResult:
         return asdict(self)
 
 
-def expected_commodities(member_count: int) -> list[str]:
-    """Rule: >7 members -> Atta + FRice (2); 7 or fewer -> Atta + PMF Rice + FRice (3)."""
+def expected_commodities(member_count: int, scheme: str = "") -> list[str]:
+    """Required portal columns for a household (scheme + member count).
+
+    * AAY scheme, more than 3 members -> Atta + SAAY Rice + FRice (3)
+    * AAY scheme, 3 or fewer members   -> Atta + FRice (2)
+    * PHH/other, more than 7 members   -> Atta + FRice (2)
+    * PHH/other, 7 or fewer members    -> Atta + PMF Rice + FRice (3)
+    """
+    if (scheme or "").strip().upper() == "AAY":
+        if member_count > 3:
+            return ["Atta", "SAAY Rice", "FRice"]
+        return ["Atta", "FRice"]
     if member_count > 7:
         return ["Atta", "FRice"]
     return ["Atta", "PMF Rice", "FRice"]
@@ -163,7 +179,7 @@ def _availed_totals(transactions) -> dict:
 def evaluate(parsed: ParsedResult, source: str = "live") -> dict:
     """Cross-check one parsed card and return a JSON-friendly verdict dict."""
     member_count = len(parsed.members or [])
-    expected = expected_commodities(member_count)
+    expected = expected_commodities(member_count, parsed.scheme)
     entitlement = {
         normalize_commodity(k): v
         for k, v in (parsed.entitlement or {}).items()
@@ -285,8 +301,8 @@ def evaluate(parsed: ParsedResult, source: str = "live") -> dict:
         verdict, label = "MANUAL_CHECK", "Check Manually"
         summary = (
             f"Biometric succeeded and shown commodities fully lifted, but column shape "
-            f"is not OK for {member_count} members: >7 members must have exactly 2 columns "
-            f"({', '.join(expected)}); portal also shows {', '.join(extra_columns)}. "
+            f"is not OK for {member_count} members ({parsed.scheme or 'scheme not shown'}): "
+            f"expected exactly {', '.join(expected)}; portal also shows {', '.join(extra_columns)}. "
             "Verify entitlement/scheme type manually."
         )
     elif auth_success and all_full:
@@ -331,11 +347,16 @@ def evaluate(parsed: ParsedResult, source: str = "live") -> dict:
     elif extra_entitled and verdict == "MANUAL_CHECK":
         summary += " Extra column(s): " + ", ".join(extra_entitled) + "."
 
-    household_rule = (
-        f"{member_count} members (>7): check Atta + FRice (2 confirmations)"
-        if member_count > 7
-        else f"{member_count} members (7 or fewer): check Atta + PMF Rice + FRice (3 confirmations)"
-    )
+    if (parsed.scheme or "").strip().upper() == "AAY":
+        household_rule = (
+            f"{member_count} members, AAY scheme (>3): check Atta + SAAY Rice + FRice (3 confirmations)"
+            if member_count > 3 else
+            f"{member_count} members, AAY scheme (3 or fewer): check Atta + FRice (2 confirmations)"
+        )
+    elif member_count > 7:
+        household_rule = f"{member_count} members (>7): check Atta + FRice (2 confirmations)"
+    else:
+        household_rule = f"{member_count} members (7 or fewer): check Atta + PMF Rice + FRice (3 confirmations)"
 
     return {
         "rc_number": parsed.rc_number,

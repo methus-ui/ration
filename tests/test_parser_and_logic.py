@@ -195,3 +195,46 @@ def test_form_discovery():
     assert info.captcha_img_url == "https://epos.jk.gov.in/captcha_image.aspx"
     assert info.fields["__VIEWSTATE"] == "abc123"
     assert info.submit_field == "ctl00_MainContent_btnSubmit"
+
+
+# ---------------------------------------------------------------- AAY scheme
+def test_parse_aay_screenshot_page_and_success():
+    parsed = parse_result_html(_load("aay_result.html"), rc_number_hint="011000250089")
+    assert parsed.found
+    assert parsed.scheme == "AAY"
+    assert len(parsed.members) == 7
+    assert parsed.entitlement == {"Atta": 1.0, "SAAY Rice": 35.0, "FRice": 34.0}
+    assert parsed.transactions[0].commodities == {"Atta": 1.0, "SAAY Rice": 35.0, "FRice": 34.0}
+
+    result = evaluate(parsed, source="live")
+    assert result["expected_commodities"] == ["Atta", "SAAY Rice", "FRice"]
+    assert result["column_status"] == "OK"
+    assert result["verdict"] == "SUCCESS"
+
+
+def test_expected_commodities_aay_rule():
+    assert expected_commodities(7, "AAY") == ["Atta", "SAAY Rice", "FRice"]
+    assert expected_commodities(4, "AAY") == ["Atta", "SAAY Rice", "FRice"]
+    assert expected_commodities(3, "AAY") == ["Atta", "FRice"]
+    assert expected_commodities(2, "AAY") == ["Atta", "FRice"]
+    # PHH rules unchanged
+    assert expected_commodities(7, "PHH") == ["Atta", "PMF Rice", "FRice"]
+    assert expected_commodities(8, "PHH") == ["Atta", "FRice"]
+    assert expected_commodities(5) == ["Atta", "PMF Rice", "FRice"]
+
+
+def test_aay_missing_saay_column_is_not_done():
+    members = [
+        Member(str(i), f"Member {i}", f"011000250555{i:02d}", "Male", "Active", "seeded", "XXXX")
+        for i in range(1, 6)
+    ]
+    parsed = ParsedResult(
+        rc_number="011000250555", scheme="AAY", found=True, members=members,
+        entitlement={"Atta": 1.0, "FRice": 34.0},  # SAAY Rice column missing
+        authentications=[AuthRecord("1", "100201300032", "Bio", "Member 1", "100", "Success", "25-12-2026", "1")],
+        transactions=[Transaction("1", "Member 1", "100201300032", "December", "2026",
+                                  "25-12-2026", "Bio", {"Atta": 1.0, "FRice": 34.0})],
+    )
+    result = evaluate(parsed, source="live")
+    assert result["missing_columns"] == ["SAAY Rice"]
+    assert result["verdict"] == "NOT_DONE"

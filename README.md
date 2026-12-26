@@ -28,6 +28,7 @@ Verdict for this card: **Biometric Success**.
 |---|---|
 | **More than 7 members** | **Atta** and **FRice** (2 confirmations) |
 | **7 or fewer members** | **Atta**, **PMF Rice** and **FRice** (3 columns) |
+| **AAY scheme, more than 3 members** | **Atta**, **SAAY Rice** and **FRice** (3 columns) |
 
 For every card the software compares the portal's *Entitlement* numbers with
 *Avail.Commodity* in *Transaction Details*, commodity by commodity, and
