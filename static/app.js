@@ -13,7 +13,8 @@ const els = {
   resultsCard: $("resultsCard"), results: $("results"), stats: $("stats"),
   autoTextRow: $("autoTextRow"), autoCaptcha: $("autoCaptcha"), ocrState: $("ocrState"),
   modeHint: $("modeHint"),
-  resultSearch: $("resultSearch"), printBtn: $("printBtn"), resultCount: $("resultCount"),
+  resultSearch: $("resultSearch"), searchClear: $("searchClearBtn"),
+  printBtn: $("printBtn"), resultCount: $("resultCount"),
 };
 let jobId = null;
 let results = [];
@@ -86,6 +87,7 @@ if (menuBtn && mobileMenu) {
 function renderNetBanner(h) {
   const banner = document.getElementById("netBanner");
   if (!banner) return;
+  if (window.matchMedia("(max-width: 880px)").matches) { banner.hidden = true; return; }
   if (h.epos_reachable === false) {
     banner.hidden = false;
     banner.className = "netbanner";
@@ -288,6 +290,7 @@ function visibleResults() {
 function resetFilters() {
   verdictFilter = "ALL"; searchText = "";
   if (els.resultSearch) els.resultSearch.value = "";
+  if (els.searchClear) els.searchClear.hidden = true;
 }
 function renderResults() {
   els.resultsCard.hidden = results.length === 0 && !pollTimer;
@@ -320,6 +323,16 @@ els.stats.addEventListener("click", (e) => {
 if (els.resultSearch) {
   els.resultSearch.addEventListener("input", () => {
     searchText = els.resultSearch.value.trim().toLowerCase();
+    if (els.searchClear) els.searchClear.hidden = !els.resultSearch.value;
+    renderResults();
+  });
+}
+if (els.searchClear) {
+  els.searchClear.addEventListener("click", () => {
+    els.resultSearch.value = "";
+    searchText = "";
+    els.searchClear.hidden = true;
+    els.resultSearch.focus();
     renderResults();
   });
 }

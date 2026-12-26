@@ -67,3 +67,15 @@ def test_first_card_loading_note():
     assert 'id="firstCardNote"' in html
     assert "up to a minute" in html
     assert "firstCardNote" in js
+
+
+def test_search_box_design_and_no_mobile_netbanner():
+    html = _read("templates/index.html")
+    css = _read("static/style.css")
+    js = _read("static/app.js")
+    assert 'class="search-box"' in html and 'id="searchClearBtn"' in html
+    assert ".search-box" in css and ".search-clear" in css
+    assert "searchClear" in js
+    assert "#netBanner { display: none" in css
+    banner_fn = js.split("function renderNetBanner")[1].split("function loadHealth")[0]
+    assert 'matchMedia("(max-width: 880px)")' in banner_fn
