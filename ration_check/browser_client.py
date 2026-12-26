@@ -374,14 +374,32 @@ def _commodities_from_dict(d: dict) -> dict:
         except Exception:
             continue
     if not out:
+        # Pair style {commodity: "Atta", quantity: 1}: scan string
+        # values for a commodity word, numeric values for the qty.
         name_val = _pick_str(d, ("commodityname", "commodity", "itemname", "item"))
         canon = _commodity_from_key(name_val)
         if not canon and name_val:
             norm = normalize_commodity(name_val)
             if norm in ("Atta", "PMF Rice", "SAAY Rice", "FRice"):
                 canon = norm
+        if not canon:
+            for v in d.values():
+                if isinstance(v, str):
+                    c = _commodity_from_key(v)
+                    if c:
+                        canon = c
+                        break
         qty = _pick_num(d, ("quantity", "qty", "amount", "kg", "value",
                             "entitlement", "availqty"))
+        if canon and qty is None:
+            for k2, v2 in d.items():
+                if _compact_key(k2) in ("slno", "sno", "id", "sl", "serialno"):
+                    continue
+                try:
+                    qty = float(str(v2).replace(",", ""))
+                    break
+                except Exception:
+                    continue
         if canon and qty is not None:
             out[canon] = qty
     return out
@@ -410,15 +428,19 @@ def _parse_sdms_json(obj: dict, rc_number: str):
     respmsg = str(obj.get("respmsg", "") or "")
     member_dicts = _find_dict_list(obj, "memberlist")
     entitlement_dicts = _find_dict_list(obj, "entitlementlist")
-    auth_dicts = _find_dict_list(obj, "authenticationlist", "authlist")
+    auth_dicts = _find_dict_list(obj, "authenticationslist", "authenticationlist", "authlist")
     trans_dicts = _find_dict_list(obj, "translist", "transactionlist")
     if respcode == "204" or (not any([member_dicts, entitlement_dicts])
                              and "no data" in respmsg.lower()):
         return ParsedResult(rc_number=rc_number, found=False), "notfound"
 
-    headings = " ".join(
+    headings_raw = " ".join(
         str(v) for k, v in obj.items()
         if "heading" in str(k).lower() and isinstance(v, str))
+    headings = " ".join(re.sub(r"<[^>]+>", " ", headings_raw).split())
+    if not re.search(r"scheme", headings, re.I):
+        whole = " ".join(re.sub(r"<[^>]+>", " ", json.dumps(obj)).split())
+        headings = f"{headings} {whole}" 
 
     def _rx(pattern):
         m = re.search(pattern, headings, re.I)
@@ -570,6 +592,7 @@ class BrowserEposClient:
         self._context = None
         self._page = None
         self._xhr_log: list[str] = []  # xhr/fetch seen on the current submit
+        self._sdms_sample_printed = False
         self._started = False
         self._net_log: list[str] = []  # response/requestfailed diagnostics
         self.executable: str | None = None  # browser binary actually used
@@ -1419,6 +1442,12 @@ class BrowserEposClient:
                   f"found={parsed.found} captcha_error={parsed.captcha_error}",
                   flush=True)
             if outcome == "ok":
+                if (not getattr(self, "_sdms_sample_printed", False)
+                        and (not parsed.entitlement
+                             or not parsed.authentications)):
+                    self._sdms_sample_printed = True
+                    print(f"[browser] sdms SUCCESS JSON sample (send this): "
+                          f"{text[:6000]}", flush=True)
                 return "ok", parsed
             snippet = " ".join(re.sub(r"<[^>]+>", " ", text).split())[:300]
             if outcome == "unparsed":

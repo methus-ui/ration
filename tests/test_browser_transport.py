@@ -771,3 +771,49 @@ def test_hunt_salt():
     html2 = "<input name='salt' value='0ba94dbe-d8d5-498b-8129-60e2b8026097'>"
     assert _hunt_salt(html2) == "0ba94dbe-d8d5-498b-8129-60e2b8026097"
     assert _hunt_salt("<p>no salt here</p>") == ""
+
+
+def test_parse_sdms_json_plural_auth_key_and_html_heading():
+    import json as _json
+
+    from ration_check.browser_client import _parse_direct_response
+
+    payload = {
+        "respcode": "200", "respmsg": "Success",
+        "benficaryMemberHeading": (
+            "<span>District :</span> Budgam <span>Taluk :</span> Magam B "
+            "<span>FPS Id :</span> 100201300032 <span>Scheme :</span> AAY"),
+        "benficaryMemberList": [
+            {"slNo": 1, "memberName": "Firdous Ahmad Dar",
+             "memberId": "01100025008908", "gender": "Male",
+             "status": "Active", "uid": "seeded",
+             "verificationStatus": "XXXX-XXXX-1162"},
+            {"slNo": 2, "memberName": "Tahjid Bashir",
+             "memberId": "01100025008906", "gender": "Female",
+             "status": "Active", "uid": "seeded",
+             "verificationStatus": "XXXX-XXXX-6389"},
+        ],
+        "benficaryEntitlementHeading": "Entitlement",
+        "benficaryEntitlementList": [
+            {"commodity": "Atta", "quantity": "1.000"},
+            {"commodity": "SAAY Rice", "quantity": "35.000"},
+            {"commodity": "FRice", "quantity": "34.000"},
+        ],
+        "benficaryAuthenticationsList": [
+            {"fpsId": "100201300032", "authType": "Bio",
+             "memberName": "Firdous Ahmad Dar", "errorCode": "100",
+             "errorDesc": "Success", "date": "25-12-2026", "totalAuth": "2"}],
+        "benficaryTransList": [
+            {"memberName": "Firdous Ahmad Dar", "month": "December",
+             "year": "2026", "date": "25-12-2026", "availType": "Bio",
+             "atta": 1, "saayRice": 35, "fRice": 34}],
+    }
+    parsed, outcome = _parse_direct_response(_json.dumps(payload), "011000250089")
+    assert outcome == "ok" and parsed.found
+    assert parsed.scheme == "AAY"
+    assert parsed.district == "Budgam"
+    assert parsed.entitlement == {"Atta": 1.0, "SAAY Rice": 35.0, "FRice": 34.0}
+    assert len(parsed.authentications) == 1
+    assert parsed.authentications[0].error_code == "100"
+    assert parsed.transactions[0].commodities == {
+        "Atta": 1.0, "SAAY Rice": 35.0, "FRice": 34.0}
