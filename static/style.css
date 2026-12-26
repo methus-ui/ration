@@ -386,3 +386,6 @@ button, a, summary, .chip { touch-action: manipulation; -webkit-tap-highlight-co
 .search-clear[hidden] { display: none !important; }
 /* no NIC warning banner box on mobile */
 @media (max-width: 880px) { #netBanner { display: none !important; } }
+
+/* hidden attribute must always win over layout display classes */
+[hidden] { display: none !important; }

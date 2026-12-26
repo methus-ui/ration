@@ -79,3 +79,12 @@ def test_search_box_design_and_no_mobile_netbanner():
     assert "#netBanner { display: none" in css
     banner_fn = js.split("function renderNetBanner")[1].split("function loadHealth")[0]
     assert 'matchMedia("(max-width: 880px)")' in banner_fn
+
+
+def test_fixed_captcha_row_hidden_unless_text_mode():
+    css = _read("static/style.css")
+    js = _read("static/app.js")
+    # The row carries class="row" (display:flex), which used to
+    # override the hidden attribute and show it for every mode.
+    assert "[hidden] { display: none !important; }" in css
+    assert 'mode === "text"' in js
