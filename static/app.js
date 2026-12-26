@@ -48,8 +48,13 @@ els.inputCard.addEventListener("drop", (e) => {
   if (f) uploadWholeFile(f);
 });
 $("sampleBtn").addEventListener("click", () => {
-  els.numbers.value = "011000250386\n011000250092";
+  // One-number test first (screenshot card) in Manual mode — safest way
+  // to verify portal + captcha flow before a whole-file run.
+  els.numbers.value = "011000250386";
   refreshCount();
+  const manual = document.querySelector('input[name="mode"][value="manual"]');
+  if (manual) { manual.checked = true; manual.dispatchEvent(new Event("change", { bubbles: true })); }
+  els.count.textContent = "1 test number loaded — press Start Cross-Check";
 });
 
 document.querySelectorAll('input[name="mode"]').forEach((r) =>

@@ -153,6 +153,7 @@ class EposClient:
             {"User-Agent": USER_AGENT, "Accept-Language": "en-IN,en;q=0.9"}
         )
         self.form: FormInfo | None = None
+        self.form_url: str | None = None  # URL variant that actually worked
         self._verify_fallback_warned = False
 
     # -- low level request with govt-SSL fallback -----------------------
@@ -216,18 +217,48 @@ class EposClient:
 
     @staticmethod
     def _ensure_ok(resp) -> None:
+        if resp.status_code == 404:
+            snippet = " ".join((resp.text or "").split())[:200]
+            raise EposError(
+                f"The portal returned HTTP 404 for {resp.url} — the NIC server did not "
+                "find this exact page path (this is different from 'site down'). "
+                "Please test in your browser: open that exact URL in a new tab. "
+                "• If the browser also shows 404/not found, the portal path may have "
+                "changed or be temporarily removed — send a screenshot of the browser "
+                "address bar + page. "
+                "• If the browser opens the search form fine, copy the exact URL from "
+                "the address bar and send it to me, and press Retry check in the app. "
+                f"(Server said: {snippet})"
+            )
         if resp.status_code >= 400:
             raise EposError(
                 f"The portal returned HTTP {resp.status_code} for {resp.url}. "
                 "The site may be down or busy - please try again in a few minutes."
             )
 
+    def _candidate_urls(self) -> list[str]:
+        """Form URL variants to try (portal path is sometimes slash-sensitive)."""
+        urls = [self.base_url]
+        if not self.base_url.endswith("/"):
+            urls.append(self.base_url.rstrip("/") + "/")
+        if self.base_url.startswith("https://"):
+            urls.append("http://" + self.base_url[len("https://"):])
+        elif self.base_url.startswith("http://"):
+            urls.append("https://" + self.base_url[len("http://"):])
+        return list(dict.fromkeys(urls))
+
     # -- flow ------------------------------------------------------------
     def open_form(self) -> FormInfo:
-        resp = self._request("GET", self.base_url)
-        self._ensure_ok(resp)
-        self.form = discover_form(resp.text, self.base_url)
-        return self.form
+        last_resp = None
+        for candidate in self._candidate_urls():
+            resp = self._request("GET", candidate)
+            if resp.status_code < 400:
+                self.form_url = resp.url or candidate
+                self.form = discover_form(resp.text, self.form_url)
+                return self.form
+            last_resp = resp
+        self._ensure_ok(last_resp)  # raises with guidance (404-aware)
+        raise EposError("Could not open the portal form.")  # unreachable
 
     def fetch_captcha(self) -> CaptchaChallenge:
         if self.form is None:
@@ -238,7 +269,7 @@ class EposClient:
                 "No captcha image found on the portal form. The portal layout "
                 "may have changed - please open SRC_Trans_Int in your browser."
             )
-        resp = self._request("GET", url, headers={"Referer": self.base_url})
+        resp = self._request("GET", url, headers={"Referer": self.form_url or self.base_url})
         self._ensure_ok(resp)
         return CaptchaChallenge(
             image_bytes=resp.content,
@@ -266,7 +297,7 @@ class EposClient:
         else:
             resp = self._request(
                 "POST", self.form.action_url, data=data,
-                headers={"Referer": self.base_url},
+                headers={"Referer": self.form_url or self.base_url},
             )
         self._ensure_ok(resp)
         parsed = parse_result_html(resp.text, rc_number_hint=rc_number)
@@ -274,7 +305,7 @@ class EposClient:
             # Portal bounced us back to a fresh form; rediscover it so the
             # next captcha image/fields are current.
             try:
-                self.form = discover_form(resp.text, self.base_url)
+                self.form = discover_form(resp.text, self.form_url or self.base_url)
             except EposError:
                 pass
             return "captcha_failed", parsed

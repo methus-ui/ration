@@ -57,6 +57,35 @@ def test_submit_flow_ok():
     assert sent[client.form.rc_field] == "011000250386"
 
 
+class SlashOnlySession(StubSession):
+    """404 on the bare path, form only at the trailing-slash variant."""
+
+    def request(self, method, url, **kwargs):
+        if method == "GET" and url == "https://epos.jk.gov.in/SRC_Trans_Int":
+            return FakeResp(text="404 not found", status_code=404, url=url)
+        return super().request(method, url, **kwargs)
+
+
+def test_open_form_falls_back_to_slash_variant_on_404():
+    client = EposClient()
+    client.session = SlashOnlySession()
+    info = client.open_form()
+    assert info.rc_field  # form discovered on the variant that worked
+    assert client.form_url == "https://epos.jk.gov.in/SRC_Trans_Int/"
+
+
+def test_ensure_ok_404_message_is_diagnostic():
+    client = EposClient()
+    resp = FakeResp(text="IIS 404.0 Not Found", status_code=404,
+                    url="https://epos.jk.gov.in/SRC_Trans_Int")
+    try:
+        client._ensure_ok(resp)
+        raise AssertionError("expected EposError")
+    except Exception as exc:
+        message = str(exc)
+    assert "404" in message and "browser" in message.lower()
+
+
 def test_submit_flow_captcha_failed():
     client = EposClient()
     client.session = StubSession(fail_captcha=True)

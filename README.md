@@ -186,6 +186,7 @@ S.No 23 is missing in the PDF itself, and page 11 of the PDF is blank).
 | Captcha keeps failing | Type the *fresh* image (it changes after every try), watch upper/lower case, or press *New image*. Manual mode is the reliable path. |
 | “Not Found” for a known card | Check the number has its leading zero and no extra digit (member IDs are 14 digits; the RC number you type is the 12-digit card number). |
 | “No Transaction” | Normal early in the month / before lifting — the card is being shown, biometric just hasn't happened yet for the portal's current month. |
+| “Portal returned HTTP 404 for …/SRC_Trans_Int” | NIC answered but did not find that exact page path (different from site-down). First test with **one number**: click *Load 1 test number*, Manual mode, Start. Also open the exact URL in a browser tab — if the browser shows 404 too, the portal path may have changed (send a screenshot of the address bar + page); if the browser opens the form, copy its exact URL (the app also auto-tries the trailing-slash and http variants). `ConnectTimeout` on your own PC usually just means NIC is slow/busy — the banner's *Retry check* and waiting a few minutes helps. |
 | Portal layout changed / nothing parsed | The parser matches table headers, so colour/style changes are fine. If NIC renames columns, update the header checks in `ration_check/parser.py`. |
 | SSL errors on your machine | The client automatically retries once without certificate verification (some NIC certs fail on user machines). |
 

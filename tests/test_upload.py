@@ -93,6 +93,25 @@ def test_health_reports_probe_hint(monkeypatch):
     assert "slow" in body["epos_hint"]
 
 
+def test_probe_hint_classifies_404():
+    import app as app_module
+
+    key, hint = app_module._probe_hint(None, "HTTP 404")
+    assert key == "not_found_path"
+    assert "browser" in hint.lower()
+
+
+def test_probe_hint_classifies_timeout():
+    import app as app_module
+
+    key, hint = app_module._probe_hint(_TimeoutLike(), "ConnectTimeout")
+    assert key == "slow_or_busy"
+
+
+class _TimeoutLike(Exception):
+    pass
+
+
 def test_demo_job_export_xlsx_endpoint():
     client = app.test_client()
     started = client.post("/api/start", json={"mode": "demo"}).get_json()

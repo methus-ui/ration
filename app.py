@@ -192,6 +192,14 @@ def _probe_hint(exc: Exception | None, detail: str) -> tuple[str, str]:
             "slowly), press Retry check and then Start. If the browser also times out, wait "
             "a few minutes and try again, or try another network."
         )
+    if detail == "HTTP 404":
+        return "not_found_path", (
+            "The NIC server answered but returned 404 (page path not found) for "
+            "SRC_Trans_Int. Test the exact URL in your browser tab: "
+            "https://epos.jk.gov.in/SRC_Trans_Int — if the browser also shows 404, "
+            "the portal path may have changed; send a screenshot of the address bar + "
+            "page. If the browser opens the form, copy its exact URL and send it over."
+        )
     if detail.startswith("HTTP 5"):
         return "portal_server_error", (
             "The NIC portal itself returned a server error — it is likely busy/down right "
@@ -218,7 +226,9 @@ def _probe_epos(force: bool = False) -> dict:
                 url, timeout=15, verify=False, stream=True,
                 headers={"User-Agent": USER_AGENT},
             )
-        reachable = resp.status_code < 500
+        # 404 means the server answered but this page path was not found —
+        # that is NOT a working portal for our checker.
+        reachable = resp.status_code < 500 and resp.status_code != 404
         detail = f"HTTP {resp.status_code}"
         resp.close()
         if not reachable:
