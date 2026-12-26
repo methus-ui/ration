@@ -91,7 +91,7 @@ function renderNetBanner(h) {
     banner.innerHTML =
       "<strong>NIC site did not answer this machine right now</strong> " +
       `(probe: ${escapeHtml(h.epos_probe || "failed")}). ${escapeHtml(h.epos_hint || "")} ` +
-      '<button type="button" class="ghost sitehealth-trigger" style="padding:4px 10px">Check site health</button>';
+      '<button type="button" class="ghost sitehealth-trigger" style="padding:4px 10px">Check service</button>';
     const btn = banner.querySelector(".sitehealth-trigger");
     if (btn) btn.addEventListener("click", runSiteHealth);
   } else if (h.epos_reachable === true) {
@@ -118,12 +118,25 @@ async function runSiteHealth() {
   panel.scrollIntoView({ behavior: "smooth", block: "nearest" });
   btn.disabled = true;
   const oldLabel = btn.textContent;
-  btn.textContent = "Checking… (up to ~30s if portal is slow)";
-  verdictEl.innerHTML = "Checking portal step by step: DNS → connection → page → form → captcha…";
+  const isMobile = window.matchMedia("(max-width: 880px)").matches;
+  btn.textContent = isMobile ? "Checking service…" : "Checking… (up to ~30s if portal is slow)";
+  verdictEl.innerHTML = isMobile
+    ? "Checking service…"
+    : "Checking portal step by step: DNS → connection → page → form → captcha…";
   stepsEl.innerHTML = "";
   guidanceEl.textContent = "";
   copyBtn.hidden = true;
   try {
+    if (isMobile) {
+      // Mobile: short answer only (reachable / not reachable).
+      const h = await fetch("/api/health?fresh=1").then((r) => r.json()).catch(() => ({}));
+      const reachable = h.epos_reachable === true;
+      verdictEl.innerHTML = `<span class="badge ${reachable ? "SUCCESS" : "FAILED"}" style="margin:0">${reachable ? "Service reachable" : "Service not reachable"}</span>`;
+      stepsEl.innerHTML = "";
+      guidanceEl.textContent = reachable ? "" : "Open this page on PC for full error steps.";
+      if (reachable) renderNetBanner({ epos_reachable: true });
+      return;
+    }
     const resp = await fetch("/api/site-health");
     const data = await resp.json().catch(() => ({}));
     if (!resp.ok) throw new Error(data.error || `Health check failed (${resp.status})`);

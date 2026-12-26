@@ -92,7 +92,7 @@ def numbers_from_text(text: str) -> dict:
             numbers = list(dict.fromkeys(numbers))
             if numbers:
                 return _result(numbers, method="csv-column")
-    # 3) Generic digit runs (our own yarigund_ration_numbers.txt etc.).
+    # 3) Generic digit runs (our own example_card_list.txt etc.).
     numbers = parse_rc_numbers(text)
     return _result(numbers, method="text-numbers",
                    warnings=[] if numbers else ["No ration-card-like numbers found in the text."])

@@ -7,8 +7,15 @@ import zipfile
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from app import app, results_to_csv, results_to_xlsx
-from ration_check.demo import demo_results
 from ration_check.extract import extract_from_upload, numbers_from_text
+from ration_check.logic import evaluate
+from ration_check.parser import parse_result_html
+
+
+def _sample_rows():
+    path = os.path.join(os.path.dirname(__file__), "fixtures", "sample_result.html")
+    with open(path, encoding="utf-8") as fh:
+        return [evaluate(parse_result_html(fh.read()), source="live")]
 
 
 def test_extract_txt_numbers_only():
@@ -32,7 +39,7 @@ def test_extract_index_rows_from_text():
 
 
 def test_result_csv_includes_file_columns():
-    rows = demo_results()
+    rows = _sample_rows()
     source = {"011000250386": {"s_no": 7, "family_head": "ABDUL WAHEED BHAT", "pdf_page": 1}}
     csv_text = results_to_csv(rows, source)
     header = csv_text.splitlines()[0]
@@ -41,7 +48,7 @@ def test_result_csv_includes_file_columns():
 
 
 def test_result_xlsx_bytes():
-    data = results_to_xlsx(demo_results()[:1])
+    data = results_to_xlsx(_sample_rows())
     assert data[:2] == b"PK"  # zip container
     with zipfile.ZipFile(io.BytesIO(data)) as zf:
         assert "xl/workbook.xml" in zf.namelist()
@@ -112,9 +119,11 @@ class _TimeoutLike(Exception):
     pass
 
 
-def test_demo_job_export_xlsx_endpoint():
+def test_job_export_xlsx_endpoint():
+    import app as app_module
+
+    app_module.JOBS["export-test"] = {"results": _sample_rows(), "source_rows": {}}
     client = app.test_client()
-    started = client.post("/api/start", json={"mode": "demo"}).get_json()
-    resp = client.get(f"/api/export.xlsx?job_id={started['job_id']}")
+    resp = client.get("/api/export.xlsx?job_id=export-test")
     assert resp.status_code == 200
     assert resp.data[:2] == b"PK"

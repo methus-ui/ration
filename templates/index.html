@@ -46,7 +46,7 @@
         <div id="netBanner" class="netbanner" hidden></div>
         <div id="healthPanel" class="healthpanel" hidden>
           <div class="row row-tight">
-            <h3>NIC site health</h3>
+            <h3>Service check</h3>
             <button type="button" class="btn btn-ghost btn-sm" id="copyHealthBtn" hidden>Copy report</button>
           </div>
           <p id="healthVerdict" class="health-verdict"></p>
@@ -96,7 +96,7 @@
         <div class="actions-grid">
           <button type="button" class="btn btn-outline" id="exportBtn" disabled>Export CSV</button>
           <button type="button" class="btn btn-outline" id="exportXlsxBtn" disabled>Export Excel</button>
-          <button type="button" class="btn btn-outline actions-wide" id="siteHealthBtn">Check NIC site health</button>
+          <button type="button" class="btn btn-outline actions-wide" id="siteHealthBtn">Check service</button>
         </div>
         <p class="dl-title">Download by status</p>
         <div class="dl-grid">
@@ -109,7 +109,7 @@
         </div>
         <p class="hint">Filtered lists download as CSV. The HTML report opens as a tidy page grouped Done / Pending / Not Done / No Transaction, with member details inside each card.</p>
         <p id="errorBox" class="error" hidden></p>
-        <p class="hint fine-print">Checking runs through a real Chromium browser in the background. If the portal is unreachable from this machine, use <strong>Check NIC site health</strong> for the step-by-step diagnosis.</p>
+        <p class="hint fine-print">Checking runs through a real Chromium browser in the background. If the portal is unreachable from this machine, use <strong>Check service</strong> for the step-by-step diagnosis.</p>
       </section>
 
       <section class="card" id="captchaCard" hidden>

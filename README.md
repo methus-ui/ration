@@ -108,17 +108,15 @@ python3 -m venv .venv
 
 Then:
 
-1. **Whole file (easiest):** click *⬆ Upload whole file* — or drag & drop —
+1. **Whole file (easiest):** click *Upload file* — or drag & drop —
    with your PDF index (e.g. `INDEX YARIGUND.pdf`), `.txt` or `.csv`. The
    software itself extracts only the ration card numbers (for a PDF index it
    also keeps each card's S.No + family-head name for the result file) and
    shows them in the box. You can also paste numbers directly (one per line
-   or comma-separated — leading zeros kept). The numbers in
-   For a first test, use the page buttons *Load 1 test number* or
-   *Load demo 30 numbers* (first 30 of the Yarigund list, also in
-   `sample_data/demo_30_numbers.txt`); the full Yarigund list is in
-   `sample_data/yarigund_ration_numbers.txt`. `sample_data/ration_numbers.txt`
-   intentionally contains no card numbers.
+   or comma-separated — leading zeros kept). For a first test, a full
+   example list is in `sample_data/example_card_list.txt` (with
+   `example_card_list.csv`). `sample_data/ration_card_numbers_template.txt`
+   intentionally contains no card numbers - copy it as a starting list.
 2. Pick a captcha mode and press **Start Cross-Check**:
    - **Auto Text / Auto OCR** — the whole list is checked in the background
      (progress bar + live results; a few hundred cards take minutes). This
@@ -147,9 +145,8 @@ Then:
 ```bash
 python cli.py --rc 011000250386 011000250092
 python cli.py --pdf "INDEX YARIGUND.pdf" --mode text --out yarigund_results.xlsx
-python cli.py --file sample_data/demo_30_numbers.txt --mode manual --out results.csv
+python cli.py --file sample_data/example_card_list.txt --mode text --out results.csv
 python cli.py --file mylist.txt --mode text --captcha-text 1234
-python cli.py --demo                 # offline preview
 ```
 
 In `--mode manual` each captcha image is saved as `captcha_<RC>.png` and
@@ -167,7 +164,6 @@ ration_check/
   parser.py             Result page -> structured members/entitlement/auth/txn
   logic.py              The scheme/size column rules + verdicts (pure, unit-tested)
   ocr.py                Optional Tesseract captcha reading
-  demo.py               Screenshot + sample data for offline preview
   numbers.py            Extract RC numbers from pasted text
   extract.py            Whole-file upload: RC numbers from PDF/TXT/CSV (+names)
 tests/                  Parser/logic/client tests with your screenshot fixture
@@ -182,9 +178,9 @@ Run the tests with: `python -m pytest tests/ -q` (25 tests, no network).
 python extract_rc_from_pdf.py "INDEX YARIGUND.pdf"
 ```
 
-This writes `sample_data/yarigund_ration_numbers.txt` (one RC number per
+This writes `sample_data/example_card_list.txt` (one RC number per
 line — upload this file into the web UI, or use `cli.py --file` on it) and
-`sample_data/yarigund_ration_cards.csv` (S.No, RC number, family head, PDF
+`sample_data/example_card_list.csv` (S.No, RC number, family head, PDF
 page). From `INDEX YARIGUND.pdf` it extracted **237 cards** (S.No 1–238;
 S.No 23 is missing in the PDF itself, and page 11 of the PDF is blank).
 
@@ -192,11 +188,11 @@ S.No 23 is missing in the PDF itself, and page 11 of the PDF is blank).
 
 | Problem | What to do |
 |---|---|
-| “Could not reach epos.jk.gov.in” / `SSLZeroReturnError … TLS/SSL connection has been closed (EOF)` | The machine running the tool cannot reach the NIC site — its network/firewall drops the connection (this is exactly what happens in the hosted Arena preview; your home/office internet is fine). Live checking must run where the site opens in a browser: click **⬇ Download App (run on your PC)**, extract the ZIP, double-click `run.bat`, open <http://localhost:5000>. In the preview, use **Demo** mode. The page banner also tells you automatically whether the machine running the app can reach NIC. If you already run it on your PC and still see EOF errors, try another network or switch off VPN/antivirus HTTPS scanning. |
+| “Could not reach epos.jk.gov.in” / `SSLZeroReturnError … TLS/SSL connection has been closed (EOF)` | The machine running the tool cannot reach the NIC site — its network/firewall drops the connection (this is exactly what happens in the hosted Arena preview; your home/office internet is fine). Live checking must run where the site opens in a browser: run the app on your own PC (clone the repository, then `run.bat` on Windows or `./run.sh` on Linux) and open <http://localhost:5000>. The page banner also tells you automatically whether the machine running the app can reach NIC. If you already run it on your PC and still see EOF errors, try another network or switch off VPN/antivirus HTTPS scanning. |
 | Captcha keeps failing | Type the *fresh* image (it changes after every try), watch upper/lower case, or press *New image*. Manual mode is the reliable path. |
 | “Not Found” for a known card | Check the number has its leading zero and no extra digit (member IDs are 14 digits; the RC number you type is the 12-digit card number). |
 | “No Transaction” | Normal early in the month / before lifting — the card is being shown, biometric just hasn't happened yet for the portal's current month. |
-| Confusing errors / “is the site up?” | Press **🏥 Check NIC Site Health** — it walks DNS → TCP → HTTPS (bare / trailing-slash / http variants) → form → captcha image with timings and one verdict: `HEALTHY` (ready to check), `PATH_NOT_FOUND` (HTTP 404 on every variant AND the real-browser step failed — send the Copy-report text), `SLOW_OR_UNREACHABLE` (timeouts — NIC busy; retry later or another network), `TLS_BLOCKED` (TCP opens but TLS handshake is cut by a firewall/proxy — hosted previews do this; on a PC try another network, VPN/antivirus HTTPS scanning off), `DNS_FAILED`, `PORTAL_ERROR` (5xx), `DEGRADED` (form found, captcha image failed). *Copy report* gives you the text to send for diagnosis. |
+| Confusing errors / “is the site up?” | Press **Check service** — it walks DNS → TCP → HTTPS (bare / trailing-slash / http variants) → form → captcha image with timings and one verdict: `HEALTHY` (ready to check), `PATH_NOT_FOUND` (HTTP 404 on every variant AND the real-browser step failed — send the Copy-report text), `SLOW_OR_UNREACHABLE` (timeouts — NIC busy; retry later or another network), `TLS_BLOCKED` (TCP opens but TLS handshake is cut by a firewall/proxy — hosted previews do this; on a PC try another network, VPN/antivirus HTTPS scanning off), `DNS_FAILED`, `PORTAL_ERROR` (5xx), `DEGRADED` (form found, captcha image failed). *Copy report* gives you the text to send for diagnosis. |
 | “Portal returned HTTP 404 for …/SRC_Trans_Int” although it works in your browser | Confirmed on a user PC (Dec 2026): bare URL works in a real browser but all scripted HTTP variants 404 — even with homepage cookies, full Chrome headers and curl-cffi impersonation. NIC distinguishes real browsers beyond transport fingerprinting. Fix: when HTTP 404s, the checker automatically switches to a **real Chromium window** (Playwright) and drives the same form there (homepage visited first for session cookies; browser profile kept in `.browser-profile/` so portal cookies persist between runs, like your own browser) — the browser runs in the background during checks (no window). `./run.sh` installs Chromium on first run (one-time download (a few minutes)). Verify with **🏥 Check NIC Site Health**: the “Real browser (Chromium)” step should be OK and the verdict HEALTHY (via real browser). Env knobs: `EPOS_TRANSPORT=http|browser|auto`, `EPOS_BROWSER_HEADLESS=0/1`. `ConnectTimeout` on your own PC usually just means NIC is slow/busy — retry a few minutes later. |
 | Portal layout changed / nothing parsed | The parser matches table headers, so colour/style changes are fine. If NIC renames columns, update the header checks in `ration_check/parser.py`. |
 | SSL errors on your machine | The client automatically retries once without certificate verification (some NIC certs fail on user machines). |
@@ -205,8 +201,7 @@ S.No 23 is missing in the PDF itself, and page 11 of the PDF is blank).
 
 - Unofficial cross-check helper for FPS/household verification. The data is
   fetched live from `epos.jk.gov.in` (Food, Civil Supplies & Consumer Affairs
-  Department, J&K) when you run it; demo rows are sample data from the
-  screenshot and are tagged `DEMO`.
+  Department, J&K) when you run it.
 - Please don't hammer the portal: the tool already pauses briefly between
   cards. For very long lists, run it in batches.
 - No database: results live only in the running page/session and in the CSV

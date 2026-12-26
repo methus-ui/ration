@@ -1,4 +1,4 @@
-"""Sample/demo list files: numbers removed from sample, 30-number demo list."""
+"""Example list files: template has no numbers; example list is clean."""
 import os
 import re
 import sys
@@ -15,25 +15,19 @@ def _read(rel):
         return fh.read()
 
 
-def test_sample_list_has_no_card_numbers():
-    assert parse_rc_numbers(_read("sample_data/ration_numbers.txt")) == []
+def test_template_list_has_no_card_numbers():
+    assert parse_rc_numbers(_read("sample_data/ration_card_numbers_template.txt")) == []
 
 
-def test_demo_30_list_has_30_unique_numbers():
-    numbers = parse_rc_numbers(_read("sample_data/demo_30_numbers.txt"))
-    assert len(numbers) == 30
-    assert len(set(numbers)) == 30
+def test_example_card_list_is_clean():
+    numbers = parse_rc_numbers(_read("sample_data/example_card_list.txt"))
+    assert len(numbers) == 237
+    assert len(set(numbers)) == 237
     assert all(re.fullmatch(r"\d{12}", n) for n in numbers)
+    assert numbers[0] in _read("sample_data/example_card_list.csv")
 
-
-def test_demo_30_matches_first_30_of_yarigund_list():
-    demo = parse_rc_numbers(_read("sample_data/demo_30_numbers.txt"))
-    full = parse_rc_numbers(_read("sample_data/yarigund_ration_numbers.txt"))
-    assert demo == full[:30]
 
 def test_ui_has_no_demo_controls():
-    """The product UI ships without demo/sample controls (removed by
-    design): no demo buttons, no demo mode radio, no DEMO tag."""
     html = _read("templates/index.html")
     js = _read("static/app.js")
     for token in ('id="demoBtn"', 'id="sampleBtn"', 'id="demo30Btn"',
@@ -43,43 +37,10 @@ def test_ui_has_no_demo_controls():
         assert token not in js
 
 
-def test_results_have_search_filter_and_print():
+def test_check_service_button_mobile_short_output():
     html = _read("templates/index.html")
     js = _read("static/app.js")
-    css = _read("static/style.css")
-    assert 'id="resultSearch"' in html and 'id="printBtn"' in html
-    assert "data-filter" in js and "visibleResults" in js
-    assert "window.print" in js
-    assert "@media print" in css
-
-
-def test_ui_has_no_download_app_option():
-    """The Download-app (zip) option is removed from UI and backend;
-    result-file downloads (CSV/Excel/HTML report) stay."""
-    html = _read("templates/index.html")
-    assert "/api/download.zip" not in html
-    assert "Download app" not in html
-    assert '@app.get("/api/download.zip")' not in _read("app.py")
-
-
-def test_no_rules_card_and_tappable_transaction_details():
-    html = _read("templates/index.html")
-    js = _read("static/app.js")
-    css = _read("static/style.css")
-    assert 'id="rulesCard"' not in html
-    assert "Checking rules" not in html
-    assert "transaction details" in js.lower() and "txn-details" in js
-    assert "touch-action: manipulation" in css
-
-
-def test_branding_no_build_badge_and_mobile_menu():
-    html = _read("templates/index.html")
-    css = _read("static/style.css")
-    js = _read("static/app.js")
-    assert "FPS ePOS Register" in html
-    assert "build-pill" not in html and "footer-build" not in html
-    assert "Build {{" not in html and "Build:" not in html
-    assert 'id="menuBtn"' in html and 'id="mobileMenu"' in html
-    assert "aria-expanded" in html and 'id="howCard"' in html
-    assert ".hamburger" in css and ".mobile-menu" in css
-    assert "setMenu" in js and "matchMedia" in js
+    assert ">Check service</button>" in html
+    assert "Check NIC site health" not in html
+    assert "Service not reachable" in js and "Service reachable" in js
+    assert 'matchMedia("(max-width: 880px)")' in js

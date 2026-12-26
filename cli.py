@@ -3,11 +3,10 @@
 
 Examples:
     python cli.py --rc 011000250386 011000250092
-    python cli.py --file sample_data/ration_numbers.txt --mode manual --out results.csv
-    python cli.py --demo
+    python cli.py --file sample_data/ration_card_numbers_template.txt --mode manual --out results.csv
 
 Modes: manual (type the captcha image shown), text (auto-submit a fixed
-captcha text, default 1234), ocr (Tesseract, if installed), demo (offline).
+captcha text, default 1234), ocr (Tesseract, if installed).
 """
 
 from __future__ import annotations
@@ -21,7 +20,6 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from ration_check.client import EposClient, EposError, human_delay
-from ration_check.demo import demo_results
 from ration_check.logic import ParsedResult, evaluate
 from ration_check.numbers import parse_rc_numbers
 from ration_check.ocr import try_ocr
@@ -102,53 +100,49 @@ def main(argv=None) -> int:
     ap.add_argument("--captcha-text", default="1234", help="for --mode text (default 1234)")
     ap.add_argument("--out", default="results.csv", help="result file path (.csv or .xlsx)")
     ap.add_argument("--delay", type=float, default=1.0, help="seconds between portal requests")
-    ap.add_argument("--demo", action="store_true", help="offline demo with sample data")
     args = ap.parse_args(argv)
 
     source_rows = {}
-    if args.demo:
-        rows = demo_results()
-    else:
-        numbers = list(args.rc)
-        source_rows = {}
-        if args.pdf:
-            from ration_check.extract import extract_from_upload
+    numbers = list(args.rc)
+    source_rows = {}
+    if args.pdf:
+        from ration_check.extract import extract_from_upload
 
-            with open(args.pdf, "rb") as fh:
-                extracted = extract_from_upload(args.pdf, fh.read())
-            numbers += extracted["numbers"]
-            source_rows = extracted["source_rows"]
-            print(f"Extracted {len(extracted['numbers'])} RC number(s) from {args.pdf} ({extracted['method']})")
-            for warning in extracted["warnings"]:
-                print(f"  WARNING: {warning}")
-        if args.file:
-            with open(args.file, encoding="utf-8", errors="ignore") as fh:
-                numbers += parse_rc_numbers(fh.read())
-        numbers = list(dict.fromkeys(numbers))
-        if not numbers:
-            ap.error("give --rc numbers, a --file list, a --pdf file, or --demo")
-        if args.mode == "manual" and len(numbers) > 50:
-            print(f"WARNING: manual mode asks you to type a captcha per card ({len(numbers)} cards) - "
-                  "consider --mode text or --mode ocr for whole files.")
+        with open(args.pdf, "rb") as fh:
+            extracted = extract_from_upload(args.pdf, fh.read())
+        numbers += extracted["numbers"]
+        source_rows = extracted["source_rows"]
+        print(f"Extracted {len(extracted['numbers'])} RC number(s) from {args.pdf} ({extracted['method']})")
+        for warning in extracted["warnings"]:
+            print(f"  WARNING: {warning}")
+    if args.file:
+        with open(args.file, encoding="utf-8", errors="ignore") as fh:
+            numbers += parse_rc_numbers(fh.read())
+    numbers = list(dict.fromkeys(numbers))
+    if not numbers:
+        ap.error("give --rc numbers, a --file list, or a --pdf file")
+    if args.mode == "manual" and len(numbers) > 50:
+        print(f"WARNING: manual mode asks you to type a captcha per card ({len(numbers)} cards) - "
+              "consider --mode text or --mode ocr for whole files.")
 
-        client = EposClient(transport=args.transport)
-        rows = []
-        try:
-            for i, rc in enumerate(numbers, 1):
-                print(f"[{i}/{len(numbers)}] Checking {rc} ...")
-                try:
-                    if args.mode == "manual":
-                        row = check_manual(client, rc)
-                    else:
-                        row = check_auto(client, rc, args.mode, args.captcha_text)
-                except EposError as exc:
-                    print(f"  ERROR: {exc}")
-                    row = _placeholder(rc, str(exc))
-                rows.append(row)
-                print(f"  -> {row['verdict_label']}: {row['summary']}")
-                human_delay(args.delay)
-        finally:
-            client.close()
+    client = EposClient(transport=args.transport)
+    rows = []
+    try:
+        for i, rc in enumerate(numbers, 1):
+            print(f"[{i}/{len(numbers)}] Checking {rc} ...")
+            try:
+                if args.mode == "manual":
+                    row = check_manual(client, rc)
+                else:
+                    row = check_auto(client, rc, args.mode, args.captcha_text)
+            except EposError as exc:
+                print(f"  ERROR: {exc}")
+                row = _placeholder(rc, str(exc))
+            rows.append(row)
+            print(f"  -> {row['verdict_label']}: {row['summary']}")
+            human_delay(args.delay)
+    finally:
+        client.close()
 
     if args.out.lower().endswith(".xlsx"):
         with open(args.out, "wb") as fh:

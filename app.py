@@ -10,8 +10,6 @@ Modes:
   * text   - auto-submit a fixed captcha text (default 1234); works if
              the deployment does not strictly validate the captcha.
   * ocr    - auto-solve the captcha image with Tesseract (optional).
-  * demo   - no network: shows the screenshot example + synthetic
-             examples so the cross-check logic can be previewed.
 """
 
 from __future__ import annotations
@@ -30,7 +28,6 @@ import requests
 from flask import Flask, Response, jsonify, render_template, request
 
 from ration_check.client import BROWSER_HEADERS, DEFAULT_URL, EposClient, EposError, human_delay, make_session
-from ration_check.demo import demo_results
 from ration_check.extract import extract_from_upload
 from ration_check.logic import ParsedResult, evaluate
 from ration_check.numbers import parse_rc_numbers
@@ -78,7 +75,7 @@ def _close_client(client) -> None:
 def _register_job(mode: str, queue: list[str], source_rows: dict | None = None) -> str:
     job_id = uuid.uuid4().hex
     JOBS[job_id] = {
-        "client": EposClient() if mode != "demo" else None,
+        "client": EposClient(),
         "queue": queue,
         "index": 0,
         "results": [],
@@ -371,16 +368,6 @@ def start():
     mode = payload.get("mode", "manual")
     captcha_text = (payload.get("captcha_text") or "1234").strip() or "1234"
 
-    if mode == "demo":
-        rows = demo_results()
-        wanted = set(numbers)
-        picked = [r for r in rows if not wanted or r["rc_number"] in wanted] or rows
-        job_id = _register_job("demo", [r["rc_number"] for r in picked])
-        JOBS[job_id]["results"] = picked
-        JOBS[job_id]["index"] = len(picked)
-        JOBS[job_id]["status"] = "done"
-        return jsonify(job_id=job_id, done=True, results=picked)
-
     if not numbers:
         return jsonify(error="Paste or upload at least one ration card number first."), 400
 
@@ -410,8 +397,8 @@ def start():
 def upload_file():
     """Whole-file flow: upload PDF/TXT/CSV -> extract RC numbers -> check.
 
-    Form fields: file=<upload>, mode=manual|text|ocr|demo, captcha_text.
-    manual/demo: extraction only - numbers are returned for the page to
+    Form fields: file=<upload>, mode=manual|text|ocr|random, captcha_text.
+    manual: extraction only - numbers are returned for the page to
     load into the manual step-by-step flow. text/ocr: extraction plus a
     background batch check; poll /api/jobs/<job_id>, then export the
     result file (CSV/XLSX) from that job.
