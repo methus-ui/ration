@@ -226,6 +226,9 @@ class _FakePage:
     async def wait_for_load_state(self, state, timeout=None):
         pass
 
+    async def evaluate(self, expr, arg=None):
+        return []
+
     def on(self, event, handler):
         pass
 
@@ -239,6 +242,9 @@ class _FakePage:
                 return 0
 
             async def click(self):
+                pass
+
+            async def wait_for(self, state=None, timeout=None):
                 pass
 
         return _Loc()
@@ -330,6 +336,9 @@ def test_browser_open_form_via_homepage_menu_click():
                     page.url = "https://epos.jk.gov.in/SRC_Trans_Int"
                     page._html = _load("form_page.html")
 
+                async def wait_for(self, state=None, timeout=None):
+                    pass
+
             return _Loc()
 
     def handler(url, page):
@@ -349,3 +358,45 @@ def test_app_build_helper_returns_nonempty_string():
 
     build = app_module._app_build()
     assert isinstance(build, str) and build
+
+
+def test_browser_open_form_follows_homepage_anchor():
+    import asyncio
+
+    class AnchorPage(_FakePage):
+        async def evaluate(self, expr, arg=None):
+            if "a[href]" in expr:
+                return ["https://epos.jk.gov.in/SRC_Trans_Int :: Beneficiary Details"]
+            return []
+
+    def handler(url, page):
+        if url.rstrip("/") == "https://epos.jk.gov.in":
+            return 200, "<html><body>dashboard</body></html>"
+        if "SRC_Trans_Int" in url:
+            return 200, _load("form_page.html")
+        return 404, ""
+
+    client = BrowserEposClient(
+        base_url="https://epos.jk.gov.in/SRC_Trans_Int", timeout=5, headless=True)
+    client._page = AnchorPage(handler)
+    form = asyncio.run(client._open_form())
+    assert form.rc_field == "ctl00_MainContent_txtRCNo"
+
+
+def test_doh_helpers(monkeypatch):
+    from ration_check import browser_client as bc
+
+    payload = {"Answer": [
+        {"type": 1, "data": "203.0.113.5"},
+        {"type": 28, "data": "2001:db8::1"},
+        {"type": 1, "data": "203.0.113.6"},
+    ]}
+    assert bc.parse_doh_answers(payload) == ["203.0.113.5", "203.0.113.6"]
+    assert bc.parse_doh_answers({}) == []
+    assert bc.parse_doh_answers(None) == []
+
+    monkeypatch.setattr(bc.socket, "gethostbyname", lambda h: "103.195.217.181")
+    monkeypatch.setattr(bc, "doh_ips", lambda h: ["203.0.113.5"])
+    assert bc.find_doh_ip("epos.jk.gov.in") == "203.0.113.5"
+    monkeypatch.setattr(bc, "doh_ips", lambda h: ["103.195.217.181"])
+    assert bc.find_doh_ip("epos.jk.gov.in") is None

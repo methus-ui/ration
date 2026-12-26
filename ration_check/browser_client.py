@@ -32,6 +32,8 @@ from __future__ import annotations
 import asyncio
 import glob
 import os
+import re
+import socket
 import threading
 
 from .client import (
@@ -115,6 +117,60 @@ def find_chromium_executable() -> str | None:
     return None
 
 
+def parse_doh_answers(payload) -> list[str]:
+    """IPv4 answers from a DNS-over-HTTPS JSON response."""
+    ips: list[str] = []
+    if not isinstance(payload, dict):
+        return ips
+    for ans in payload.get("Answer") or []:
+        if isinstance(ans, dict) and ans.get("type") == 1 and ans.get("data"):
+            ips.append(str(ans["data"]))
+    return ips
+
+
+def doh_ips(hostname: str, timeout: float = 3.0) -> list[str]:
+    """Resolve via public DNS-over-HTTPS (best effort, [] on failure).
+
+    Browsers may use DoH (Chrome upgrades to Cloudflare/Google when the
+    system resolver participates) while system DNS returns a different
+    answer — e.g. a different NIC point of presence. Comparing the two
+    tells us whether the user's browser might be landing elsewhere.
+    """
+    import json
+    import urllib.parse
+    import urllib.request
+
+    quoted = urllib.parse.quote(hostname)
+    for url in (
+        f"https://cloudflare-dns.com/dns-query?name={quoted}&type=A",
+        f"https://dns.google/resolve?name={quoted}&type=A",
+    ):
+        try:
+            req = urllib.request.Request(
+                url, headers={"Accept": "application/dns-json",
+                              "User-Agent": USER_AGENT})
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                payload = json.loads(resp.read().decode("utf-8", "ignore"))
+            ips = parse_doh_answers(payload)
+            if ips:
+                return ips
+        except Exception:  # noqa: BLE001 - best effort only
+            continue
+    return []
+
+
+def find_doh_ip(hostname: str) -> str | None:
+    """First DoH IPv4 that differs from the system-DNS answer, or None."""
+    try:
+        system_ip = socket.gethostbyname(hostname)
+    except Exception:  # noqa: BLE001
+        system_ip = None
+    for ip in doh_ips(hostname):
+        if ip != system_ip:
+            return ip
+    return None
+
+
 def playwright_package_available() -> bool:
     try:
         import playwright.async_api  # noqa: F401
@@ -169,6 +225,7 @@ class BrowserEposClient:
         self._started = False
         self._net_log: list[str] = []  # response/requestfailed diagnostics
         self.executable: str | None = None  # browser binary actually used
+        self._extra_launch_args: list[str] = []  # e.g. DoH host-resolver MAP
 
     # -- dedicated loop thread -------------------------------------------
     def _ensure_loop(self) -> asyncio.AbstractEventLoop:
@@ -237,7 +294,7 @@ class BrowserEposClient:
             "viewport": {"width": 1366, "height": 850},
             "ignore_https_errors": True,
         }
-        launch_kwargs: dict = {"args": _LAUNCH_ARGS}
+        launch_kwargs: dict = {"args": list(_LAUNCH_ARGS) + list(self._extra_launch_args)}
         if exe:
             launch_kwargs["executable_path"] = exe
 
@@ -350,8 +407,35 @@ class BrowserEposClient:
 
     # -- form flow (mirror EposClient) ------------------------------------
     def open_form(self):
-        self.form = self._call(self._open_form())
-        return self.form
+        try:
+            self.form = self._call(self._open_form())
+            return self.form
+        except EposError as first:
+            # Maybe the user's browser lands on a different server via
+            # DNS-over-HTTPS than system DNS does. If DoH answers with a
+            # different IP, relaunch Chrome with that IP pinned for the
+            # portal host (SNI/Host stay epos.jk.gov.in) and retry once.
+            from urllib.parse import urlparse
+
+            host = urlparse(self.base_url).hostname or ""
+            doh_ip = find_doh_ip(host) if host else None
+            if not doh_ip:
+                raise
+            try:
+                self._call(self._shutdown())
+            except Exception:
+                pass
+            self._started = False
+            self._extra_launch_args = [
+                f"--host-resolver-rules=MAP {host} {doh_ip}"]
+            try:
+                self.form = self._call(self._open_form())
+                return self.form
+            except EposError as second:
+                raise EposError(
+                    f"Standard DNS route failed ({first}). Retried with "
+                    f"DNS-over-HTTPS IP {doh_ip} for {host}; also failed: {second}"
+                ) from second
 
     async def _try_discover(self):
         """Form at the browser's current page, or None. Sets form/form_url on hit."""
@@ -370,25 +454,119 @@ class BrowserEposClient:
         self.form_url = url
         return form
 
+    async def _goto_and_discover(self, url, attempts: list[str], label: str):
+        """Navigate to url and look for the form; record outcome in attempts."""
+        try:
+            await self._page.goto(
+                url, wait_until="commit", timeout=int(self.timeout * 1000))
+        except Exception as exc:  # noqa: BLE001
+            form = await self._try_discover()
+            if form is not None:
+                attempts.append(f"{label} -> goto raised ({exc.__class__.__name__}) "
+                                f"but form found at {self._page.url}")
+                return form
+            attempts.append(f"{label} -> {exc.__class__.__name__}: {str(exc)[:140]}")
+            return None
+        try:
+            await self._page.wait_for_load_state("domcontentloaded", timeout=8000)
+        except Exception:
+            pass
+        try:
+            await self._page.wait_for_timeout(600)
+        except Exception:
+            pass
+        form = await self._try_discover()
+        if form is not None:
+            attempts.append(f"{label} -> form opened at {self._page.url}")
+            return form
+        attempts.append(f"{label} -> no form (landed {self._page.url})")
+        return None
+
     async def _try_homepage_menu(self, attempts: list[str]):
-        """On the homepage: click a Beneficiary Details entry if present."""
+        """On the (new SMART-PDS) homepage: find the Beneficiary entry.
+
+        The homepage is a React SPA whose menus load asynchronously from
+        an API (observed: /Epos_Spring/demo/get_Public_Menus). Searching
+        for link text immediately after DOMContentLoaded misses them, so
+        settle first, then (1) follow matching anchors, (2) read the
+        menus API payload for matching URLs, (3) click matching text.
+        """
+        from urllib.parse import urlparse
+
         form = await self._try_discover()
         if form is not None:
             return form
-        selectors = [
+        parsed = urlparse(self.base_url)
+        origin = f"{parsed.scheme}://{parsed.netloc}" if parsed.netloc else ""
+        home = f"{origin}/" if origin else None
+        keys = ("benef", "src_trans", "trans_int", "src_int", "ration card", "rc detail", "rcdetail")
+        seen: set[str] = set()
+
+        async def _follow(url, label):
+            if not url or url in seen:
+                return None
+            seen.add(url)
+            return await self._goto_and_discover(url, attempts, label)
+
+        # 1) Anchors rendered in the DOM after the SPA settles.
+        try:
+            links = await self._page.evaluate(
+                "() => [...document.querySelectorAll('a[href]')].map(a => "
+                "(a.href || '') + ' :: ' + (a.innerText || a.textContent || '').trim())")
+        except Exception:
+            links = []
+        for entry in links or []:
+            href, _, text = str(entry).partition(" :: ")
+            href, text = href.strip(), text.strip()
+            if not any(k in f"{href} {text}".lower() for k in keys):
+                continue
+            form = await _follow(href, f"homepage link '{text[:40]}' ({href})")
+            if form is not None:
+                return form
+
+        # 2) Menus API payload (same-origin fetch; cookies included).
+        try:
+            menus = await self._page.evaluate(
+                "async () => { const r = await fetch("
+                "'/Epos_Spring/demo/get_Public_Menus'); "
+                "return (await r.text()).slice(0, 30000); }")
+        except Exception:
+            menus = ""
+        if menus:
+            tokens = re.split(r"[\s\"']+", str(menus))
+            found = [t.strip(",;:") for t in tokens
+                     if t.startswith("http") or (t.startswith("/") and "/" in t[1:])]
+            for raw in found:
+                if not any(k in raw.lower() for k in keys):
+                    continue
+                full = raw if raw.startswith("http") else f"{origin}{raw}"
+                form = await _follow(full, f"menus API url ({full})")
+                if form is not None:
+                    return form
+
+        # 3) Click visible matching text (fresh homepage first).
+        if home:
+            try:
+                await self._page.goto(home, wait_until="commit",
+                                      timeout=int(self.timeout * 1000))
+                try:
+                    await self._page.wait_for_load_state("networkidle", timeout=10000)
+                except Exception:
+                    pass
+            except Exception:
+                pass
+        for sel in (
             'a:has-text("Beneficiary")',
             'button:has-text("Beneficiary")',
             '[role="menuitem"]:has-text("Beneficiary")',
             "text=/beneficiary/i",
-        ]
-        for sel in selectors:
+            "text=/rc details/i",
+        ):
             try:
                 loc = self._page.locator(sel)
-                if await loc.count() == 0:
-                    continue
+                await loc.first.wait_for(state="visible", timeout=6000)
                 await loc.first.click()
-            except Exception as exc:  # noqa: BLE001
-                attempts.append(f"homepage menu '{sel}' -> {exc.__class__.__name__}: {str(exc)[:120]}")
+            except Exception:  # noqa: BLE001 - not present/visible: next selector
                 continue
             try:
                 await self._page.wait_for_timeout(1500)
@@ -420,11 +598,13 @@ class BrowserEposClient:
             try:
                 await self._page.goto(home, wait_until="commit", timeout=timeout_ms)
                 try:
+                    # SPA homepage loads menus via API after first paint;
+                    # wait for network to settle or we search too early.
                     await self._page.wait_for_load_state(
-                        "domcontentloaded", timeout=min(timeout_ms, 10000))
+                        "networkidle", timeout=min(timeout_ms, 12000))
                 except Exception:
                     pass
-                await self._page.wait_for_timeout(1000)
+                await self._page.wait_for_timeout(800)
                 home_ok = True
             except Exception as exc:  # noqa: BLE001 - homepage is best-effort
                 attempts.append(f"homepage -> {exc.__class__.__name__}: {str(exc)[:140]}")

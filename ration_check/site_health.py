@@ -21,7 +21,7 @@ from urllib.parse import urlparse
 import requests
 
 from .browser_client import INSTALL_HINT as BROWSER_INSTALL_HINT
-from .browser_client import BrowserEposClient, browser_available
+from .browser_client import BrowserEposClient, browser_available, doh_ips
 from .client import BROWSER_HEADERS, DEFAULT_URL, candidate_urls, discover_form, make_session
 
 _candidates = candidate_urls
@@ -85,7 +85,17 @@ def check_site_health(base_url: str | None = None, timeout: float = 10.0,
     started = time.perf_counter()
     try:
         ip = resolve(host)
-        steps.append(_step("DNS lookup", "ok", f"{host} -> {ip}", started))
+        detail = f"{host} -> {ip}"
+        if _get is None:
+            try:
+                d_ips = doh_ips(host)
+            except Exception:  # noqa: BLE001 - best effort
+                d_ips = []
+            if d_ips:
+                detail += f"; DNS-over-HTTPS -> {', '.join(d_ips)}"
+                if ip not in d_ips:
+                    detail += " (DIFFERENT from system DNS - browser may land elsewhere)"
+        steps.append(_step("DNS lookup", "ok", detail, started))
     except Exception as exc:  # noqa: BLE001
         flags["dns_fail"] = True
         steps.append(_step("DNS lookup", "fail",
