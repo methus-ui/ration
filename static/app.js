@@ -177,6 +177,32 @@ function statusCell(c) {
   return c.status;
 }
 
+function txnTables(r) {
+  const txns = r.transactions || [];
+  const auths = r.authentications || [];
+  let h = "";
+  if (txns.length) {
+    const rows = txns.map((t) => {
+      const comms = Object.entries(t.commodities || {})
+        .map(([k, v]) => `${k} ${v}`).join(", ") || "-";
+      return `<tr><td>${escapeHtml(t.member || "-")}</td><td>${escapeHtml(t.avail_date || "-")}</td><td>${escapeHtml(t.avail_type || "-")}</td><td>${escapeHtml(t.availed_fps || "-")}</td><td>${escapeHtml(comms)}</td></tr>`;
+    }).join("");
+    h += `<div class="tablewrap"><table class="commodities"><tr><th>Member</th><th>Date</th><th>Type</th><th>FPS</th><th>Availed</th></tr>${rows}</table></div>`;
+  }
+  if (auths.length) {
+    const rows = auths.map((a) =>
+      `<tr><td>${escapeHtml(a.member || "-")}</td><td>${escapeHtml(a.date || "-")}</td><td>${escapeHtml(a.auth_type || "-")}</td><td>${escapeHtml(((a.error_code || "") + " " + (a.error_desc || "")).trim() || "-")}</td></tr>`
+    ).join("");
+    h += `<div class="tablewrap"><table class="commodities"><tr><th>Member</th><th>Date</th><th>Type</th><th>Result</th></tr>${rows}</table></div>`;
+  }
+  return h;
+}
+function authLine(r, authCls) {
+  const dot = `<span class="${authCls}">●</span> ${escapeHtml(r.auth_detail || "")}`;
+  const tables = txnTables(r);
+  if (!tables) return `<p class="authline">${dot}</p>`;
+  return `<details class="txn-details"><summary class="authline">${dot} <span class="tap-hint">(tap for transaction details)</span></summary>${tables}</details>`;
+}
 function resultCard(r) {
   const v = verdictFromResult(r);
   const meta = [r.district, r.taluk, r.fps_id ? `FPS ${r.fps_id}` : "", r.scheme]
@@ -199,7 +225,7 @@ function resultCard(r) {
     </div>
     <div class="body">
       <p class="summary"><strong>${escapeHtml(r.summary || "")}</strong></p>
-      <p class="authline"><span class="${authCls}">●</span> ${escapeHtml(r.auth_detail || "")}</p>
+      ${authLine(r, authCls)}
       ${columnLine(r)}
       ${commRows ? `<div class="tablewrap"><table class="commodities"><tr><th>Commodity</th><th class="num">Entitled (kg)</th><th class="num">Availed (kg)</th><th>Status</th></tr>${commRows}</table></div>` : ""}
       <details><summary>Member &amp; rule details (${escapeHtml(r.household_rule || "")})</summary>

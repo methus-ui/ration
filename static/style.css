@@ -318,3 +318,12 @@ button.chip { font: inherit; cursor: pointer; text-align: left; width: 100%; }
 @media (max-width: 620px) { .dl-grid { grid-template-columns: 1fr 1fr; } }
 
 .actions-wide { grid-column: 1 / -1; }
+
+/* mobile tap behaviour: no double-tap-zoom delay, big tap targets */
+button, a, summary, .chip { touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
+.result details.txn-details summary.authline { cursor: pointer; padding: 9px 0; }
+.tap-hint { color: var(--muted); font-size: .82rem; font-weight: 400; }
+@media (max-width: 620px) {
+  .chip { min-height: 54px; }
+  .result details summary { min-height: 44px; }
+}

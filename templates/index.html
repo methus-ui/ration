@@ -24,7 +24,6 @@
       <nav class="header-nav" aria-label="Sections">
         <a href="#inputCard">New check</a>
         <a href="#resultsCol">Results</a>
-        <a href="#rulesCard">Rules</a>
       </nav>
       <div class="header-actions">
         <span class="build-pill" title="Running build">Build {{ app_build }}</span>
@@ -162,17 +161,7 @@
         </ol>
       </section>
 
-      <section class="card ruled" id="rulesCard">
-        <h2>Checking rules</h2>
-        <ul>
-          <li><strong>AAY scheme, more than 3 members</strong> → 3 columns: <strong>Atta</strong>, <strong>SAAY Rice</strong>, <strong>FRice</strong>. <strong>AAY with 3 or fewer members</strong> → <strong>Atta</strong> and <strong>FRice</strong> only.</li>
-          <li><strong>PHH, fewer than 7 members</strong> → 3 columns: <strong>Atta</strong>, <strong>PMF Rice</strong>, <strong>FRice</strong> — any missing column means <strong>Not Done</strong>.</li>
-          <li><strong>7 or more members</strong> (exactly 7 included) → exactly 2 columns: <strong>Atta</strong> and <strong>FRice</strong>. <strong>NPHH/NPH scheme, any household size</strong> → <strong>Atta</strong> and <strong>FRice</strong> only.</li>
-          <li>Every card compares the portal&rsquo;s <em>Entitlement</em> table with <em>Transaction Details → Avail.Commodity</em> and confirms the <em>Authentications</em> table shows Error Code <code>100 / Success</code>.</li>
-          <li><strong>Biometric Success</strong> = authentication succeeded <em>and</em> every entitled commodity was fully lifted. <strong>Partial</strong> = biometric OK but some commodity is pending/short.</li>
-        </ul>
-      </section>
-    </div>
+          </div>
   </main>
 
   <footer class="app-footer">

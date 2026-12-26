@@ -60,3 +60,13 @@ def test_ui_has_no_download_app_option():
     assert "/api/download.zip" not in html
     assert "Download app" not in html
     assert '@app.get("/api/download.zip")' not in _read("app.py")
+
+
+def test_no_rules_card_and_tappable_transaction_details():
+    html = _read("templates/index.html")
+    js = _read("static/app.js")
+    css = _read("static/style.css")
+    assert 'id="rulesCard"' not in html
+    assert "Checking rules" not in html
+    assert "transaction details" in js.lower() and "txn-details" in js
+    assert "touch-action: manipulation" in css
