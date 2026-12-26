@@ -329,16 +329,16 @@ def _compact_key(key) -> str:
 
 def _pick_str(d: dict, needles) -> str:
     lowered = {_compact_key(k): v for k, v in d.items()}
-    for n in needles:
-        nn = _compact_key(n)
+    compact_needles = [_compact_key(n) for n in needles]
+    for nn in compact_needles:  # exact key first
         if nn in lowered:
             v = lowered[nn]
-            return "" if v is None else str(v)
-    for n in needles:
-        nn = _compact_key(n)
+            if v is not None and str(v).strip() != "":
+                return str(v)
+    for nn in compact_needles:  # then substring keys
         for lk, v in lowered.items():
-            if nn and nn in lk:
-                return "" if v is None else str(v)
+            if nn and nn in lk and v is not None and str(v).strip() != "":
+                return str(v)
     return ""
 
 
@@ -364,19 +364,27 @@ def _commodity_from_key(key: str) -> str:
 
 
 def _commodities_from_dict(d: dict) -> dict:
-    """{commodity: kg} from either {atta: 1} or {commodity: Atta, qty: 1}."""
+    """{commodity: kg} from {atta: 1}, {attaQty: 1}, or {commodity: Atta, qty: 1}.
+
+    Quantity-flavoured keys (attaQty, availQty...) win over plain
+    commodity keys (a plain key may hold a zero/flag). The pair-style
+    fallback must never read ids (fpsId!) as quantities.
+    """
     out: dict[str, float] = {}
-    for k, v in d.items():
-        canon = _commodity_from_key(str(k))
-        if not canon:
-            continue
-        try:
-            out[canon] = float(str(v).replace(",", ""))
-        except Exception:
-            continue
+    qty_tokens = ("qty", "quantity", "amount", "kg", "avail", "entitl", "lift")
+    for want_qty in (True, False):
+        for k, v in d.items():
+            canon = _commodity_from_key(str(k))
+            if not canon or canon in out:
+                continue
+            ck = _compact_key(k)
+            if want_qty != any(t in ck for t in qty_tokens):
+                continue
+            try:
+                out[canon] = float(str(v).replace(",", ""))
+            except Exception:
+                continue
     if not out:
-        # Pair style {commodity: "Atta", quantity: 1}: scan string
-        # values for a commodity word, numeric values for the qty.
         name_val = _pick_str(d, ("commodityname", "commodity", "itemname", "item"))
         canon = _commodity_from_key(name_val)
         if not canon and name_val:
@@ -394,7 +402,11 @@ def _commodities_from_dict(d: dict) -> dict:
                             "entitlement", "availqty"))
         if canon and qty is None:
             for k2, v2 in d.items():
-                if _compact_key(k2) in ("slno", "sno", "id", "sl", "serialno"):
+                ck = _compact_key(k2)
+                if any(x in ck for x in ("fps", "member", "beneficiary",
+                                         "year", "month", "total", "slno", "serial")):
+                    continue
+                if not any(t in ck for t in qty_tokens + ("value",)):
                     continue
                 try:
                     qty = float(str(v2).replace(",", ""))
@@ -523,7 +535,7 @@ def _parse_sdms_json(obj: dict, rc_number: str):
             member=_pick_str(a, ("membername", "member")),
             error_code=_pick_str(a, ("errorcode", "code")),
             error_desc=_pick_str(a, ("errordesc", "errormessage", "error", "desc", "result")),
-            date=_pick_str(a, ("authdate", "date")),
+            date=_pick_str(a, ("authdatetime", "transactiondate", "authdate", "datetime", "date", "timestamp")),
             total_auth=_pick_str(a, ("totalauth", "total")),
         ))
     transactions = []
@@ -538,7 +550,7 @@ def _parse_sdms_json(obj: dict, rc_number: str):
             availed_fps=_pick_str(t, ("fpsid", "fps")),
             allotted_month=_pick_str(t, ("allottedmonth", "month")),
             allotted_year=_pick_str(t, ("allottedyear", "year")),
-            avail_date=_pick_str(t, ("availdate", "date")),
+            avail_date=_pick_str(t, ("availdate", "transactiondate", "authdate", "datetime", "date")),
             avail_type=_pick_str(t, ("availtype", "authtype", "type")),
             commodities=commodities,
         ))
@@ -1493,12 +1505,10 @@ class BrowserEposClient:
                   f"found={parsed.found} captcha_error={parsed.captcha_error}",
                   flush=True)
             if outcome == "ok":
-                if (not getattr(self, "_sdms_sample_printed", False)
-                        and (not parsed.entitlement
-                             or not parsed.authentications)):
+                if not getattr(self, "_sdms_sample_printed", False):
                     self._sdms_sample_printed = True
                     print(f"[browser] sdms SUCCESS JSON sample (send this): "
-                          f"{text[:6000]}", flush=True)
+                          f"{text[:8000]}", flush=True)
                 return "ok", parsed
             snippet = " ".join(re.sub(r"<[^>]+>", " ", text).split())[:300]
             if outcome == "unparsed":

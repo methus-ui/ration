@@ -857,3 +857,37 @@ def test_parse_sdms_json_small_aay_nbsp_heading():
     result = evaluate(parsed, source="live")
     assert result["expected_commodities"] == ["Atta", "FRice"]
     assert result["verdict"] == "SUCCESS"
+
+
+def test_parse_sdms_json_qty_priority_and_null_skip():
+    import json as _json
+
+    from ration_check.browser_client import _parse_direct_response
+
+    payload = {
+        "respcode": "200", "respmsg": "Success",
+        "benficaryMemberHeading": "District : Budgam Scheme : PHH",
+        "benficaryMemberList": [
+            {"slNo": 1, "memberName": "Mohammad Farooq Bhat",
+             "memberId": "01100025024101", "gender": "Male",
+             "status": "Active", "uid": "seeded",
+             "verificationStatus": "XXXX-XXXX-0001"}],
+        "benficaryEntitlementList": [
+            {"atta": 0, "attaQty": "0.750", "pmfRice": 0,
+             "pmfRiceQty": "10.000", "fRice": 0, "fRiceQty": "14.250"}],
+        "benficaryAuthenticationsList": [
+            {"fpsId": "100201300032", "authType": "Bio",
+             "memberName": "Mohammad Farooq Bhat", "errorCode": "100",
+             "errorDesc": "Success", "date": None,
+             "transactionDate": "20-12-2026", "totalAuth": "1"}],
+        "benficaryTransList": [
+            {"memberName": "Mohammad Farooq Bhat", "fpsId": 100201300032,
+             "month": "December", "year": "2026", "availType": "Bio",
+             "attaQty": "0.750", "pmfRiceQty": "10.000", "fRiceQty": "14.250"}],
+    }
+    parsed, outcome = _parse_direct_response(_json.dumps(payload), "011000250241")
+    assert outcome == "ok" and parsed.found
+    assert parsed.entitlement == {"Atta": 0.75, "PMF Rice": 10.0, "FRice": 14.25}
+    assert parsed.authentications[0].date == "20-12-2026"
+    assert parsed.transactions[0].commodities == {
+        "Atta": 0.75, "PMF Rice": 10.0, "FRice": 14.25}
