@@ -59,7 +59,10 @@ def test_captcha_error_page():
 # ------------------------------------------------------------------ rules
 def test_member_count_rule():
     assert expected_commodities(3) == ["Atta", "PMF Rice", "FRice"]
-    assert expected_commodities(7) == ["Atta", "PMF Rice", "FRice"]
+    assert expected_commodities(6) == ["Atta", "PMF Rice", "FRice"]
+    # Exactly 7 falls in the 2-column bracket (user correction,
+    # card 011000247016: completed 7-member card shows Atta + FRice).
+    assert expected_commodities(7) == ["Atta", "FRice"]
     assert expected_commodities(8) == ["Atta", "FRice"]
 
 
@@ -139,7 +142,7 @@ def test_short_quantity_is_partial():
 
 
 def test_not_done_when_le7_missing_a_column():
-    # 4 members (<=7) but portal shows only Atta + PMF Rice (no FRice):
+    # 4 members (<7) but portal shows only Atta + PMF Rice (no FRice):
     # strict gate -> NOT DONE even though auth succeeded and both shown
     # commodities were fully lifted.
     parsed = ParsedResult(
@@ -220,7 +223,8 @@ def test_expected_commodities_aay_rule():
     assert expected_commodities(1, "AAY") == ["Atta", "FRice"]
     assert expected_commodities(8, "AAY") == ["Atta", "SAAY Rice", "FRice"]
     # PHH rules unchanged
-    assert expected_commodities(7, "PHH") == ["Atta", "PMF Rice", "FRice"]
+    assert expected_commodities(7, "PHH") == ["Atta", "FRice"]
+    assert expected_commodities(6, "PHH") == ["Atta", "PMF Rice", "FRice"]
     assert expected_commodities(8, "PHH") == ["Atta", "FRice"]
     assert expected_commodities(5) == ["Atta", "PMF Rice", "FRice"]
 
@@ -334,3 +338,39 @@ def test_zero_entitlement_is_not_success():
     )
     result = evaluate(parsed, source="live")
     assert result["verdict"] != "SUCCESS"
+
+
+def test_seven_member_completed_card_is_success():
+    # User correction (RC 011000247016): a completed 7-member card
+    # showing Atta + FRice only must be Done - exactly 7 is in the
+    # 2-column bracket, for both PHH and NPHH.
+    for scheme in ("PHH", "NPHH"):
+        parsed = ParsedResult(
+            rc_number="011000247016", scheme=scheme, found=True,
+            members=_many_members(7),
+            entitlement={"Atta": 1.75, "FRice": 35.0},
+            authentications=[AuthRecord("1", "100201300032", "Bio", "Member 1", "100", "Success", "20-12-2026", "1")],
+            transactions=[Transaction("1", "Member 1", "100201300032", "December", "2026",
+                                      "20-12-2026", "Bio", {"Atta": 1.75, "FRice": 35.0})],
+        )
+        result = evaluate(parsed)
+        assert result["expected_commodities"] == ["Atta", "FRice"]
+        assert result["column_status"] == "OK"
+        assert result["verdict"] == "SUCCESS"
+
+
+def test_nphh_any_size_atta_frice_only():
+    # NPHH: Atta + FRice at every household size - never PMF Rice.
+    for count in (0, 1, 3, 6, 7, 20):
+        assert expected_commodities(count, "NPHH") == ["Atta", "FRice"]
+    parsed = ParsedResult(
+        rc_number="011000247017", scheme="NPHH", found=True,
+        members=_many_members(3),
+        entitlement={"Atta": 0.75, "FRice": 20.0},
+        authentications=[AuthRecord("1", "100201300032", "Bio", "Member 1", "100", "Success", "20-12-2026", "1")],
+        transactions=[Transaction("1", "Member 1", "100201300032", "December", "2026",
+                                  "20-12-2026", "Bio", {"Atta": 0.75, "FRice": 20.0})],
+    )
+    result = evaluate(parsed)
+    assert result["verdict"] == "SUCCESS"
+    assert "NPHH" in result["household_rule"]

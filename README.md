@@ -26,8 +26,9 @@ Verdict for this card: **Biometric Success**.
 
 | Household size | Confirmations to check |
 |---|---|
-| **More than 7 members** | **Atta** and **FRice** (2 confirmations) |
-| **7 or fewer members** | **Atta**, **PMF Rice** and **FRice** (3 columns) |
+| **7 or more members** (exactly 7 included) | **Atta** and **FRice** (2 confirmations) |
+| **Fewer than 7 members** | **Atta**, **PMF Rice** and **FRice** (3 columns) |
+| **NPHH scheme, any member count** | **Atta** and **FRice** (2 columns) |
 | **AAY scheme, more than 3 members** | **Atta**, **SAAY Rice** and **FRice** (3 columns) |
 | **AAY scheme, 3 or fewer members** | **Atta** and **FRice** (2 columns) |
 
@@ -36,8 +37,8 @@ For every card the software compares the portal's *Entitlement* numbers with
 confirms the *Authentications* table shows Error Code `100 / Success`.
 This column rule is a **strict gate**:
 
-- **>7 members showing exactly those 2 columns (Atta, FRice) → column check OK.**
-- **PHH 7 or fewer members missing any of the 3 columns (Atta, PMF Rice, FRice) →
+- **7 or more members (or any-size NPHH) showing exactly those 2 columns (Atta, FRice) → column check OK.**
+- **PHH fewer than 7 members missing any of the 3 columns (Atta, PMF Rice, FRice) →
   verdict “Not Done”**, even if biometric succeeded and the columns that *are*
   shown were lifted correctly. AAY cards use Atta + SAAY Rice + FRice when
   they have more than 3 members, and just Atta + FRice when they have 3 or
@@ -57,7 +58,7 @@ change it there.
 |---|---|
 | ✅ **Biometric Success** | Authentication succeeded **and** every entitled commodity was fully lifted |
 | ⚠️ **Partial** | Biometric succeeded, but a commodity is pending/short (summary names it, e.g. “PMF Rice (0/16.5 kg)”) |
-| ❌ **Not Done** | Column gate failed: AAY missing its rule columns (Atta+SAAY Rice+FRice if >3 members, Atta+FRice if ≤3), PHH ≤7 members without all 3 columns (Atta, PMF Rice, FRice), or >7 members without Atta+FRice — regardless of auth/lifting for present columns. Shown with missing column names |
+| ❌ **Not Done** | Column gate failed: AAY missing its rule columns (Atta+SAAY Rice+FRice if >3 members, Atta+FRice if ≤3), PHH fewer than 7 members without all 3 columns (Atta, PMF Rice, FRice), or 7+ members / any-size NPHH without Atta+FRice — regardless of auth/lifting for present columns. Shown with missing column names |
 | ⚠️ **No Transaction** | No authentication/lifting this month — ration not availed yet |
 | ❌ **Auth Failed** | Authentication rows exist but none succeeded (error code/desc shown) |
 | ❓ **Check Manually** | Ration lifted shown without a success authentication row, a card was skipped, or captcha could not be auto-solved |
@@ -162,7 +163,7 @@ static/app.js, style.css
 ration_check/
   client.py             Portal session: finds the form, captcha image, submits
   parser.py             Result page -> structured members/entitlement/auth/txn
-  logic.py              The >7 / ≤7 rule + verdicts (pure, unit-tested)
+  logic.py              The scheme/size column rules + verdicts (pure, unit-tested)
   ocr.py                Optional Tesseract captcha reading
   demo.py               Screenshot + sample data for offline preview
   numbers.py            Extract RC numbers from pasted text

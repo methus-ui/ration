@@ -7,9 +7,12 @@ the full entitlement was actually lifted.
 
 Rules (as requested by the user, from the J&K ePOS portal layout):
 
-* Household with **more than 7 members** -> two confirmations are checked:
-  ``Atta`` and ``FRice``.
-* Household with **7 or fewer members** -> three columns are checked:
+* **NPHH scheme** households (any member count) -> two confirmations:
+  ``Atta`` and ``FRice`` only.
+* Household with **7 or more members** -> two confirmations are checked:
+  ``Atta`` and ``FRice`` (exactly 7 is in this bracket - a completed
+  7-member card shows only these two columns).
+* Household with **fewer than 7 members** -> three columns are checked:
   ``Atta``, ``PMF Rice`` and ``FRice``.
 * **AAY scheme** households with **more than 3 members** -> three columns:
   ``Atta``, ``SAAY Rice`` and ``FRice`` (AAY entitlement columns, confirmed
@@ -27,8 +30,9 @@ Column-shape gate (strict):
 * **AAY scheme with exactly its rule columns** (Atta + SAAY Rice + FRice
   when >3 members; Atta + FRice when 3 or fewer) -> column check OK.
   Missing any of those columns -> ``NOT_DONE``.
-* **PHH >7 members with exactly the 2 columns (Atta, FRice)** -> column check OK.
-* **PHH 7 or fewer members without all 3 columns (Atta, PMF Rice, FRice)**
+* **7 or more members, or any-size NPHH, with exactly the 2 columns
+  (Atta, FRice)** -> column check OK.
+* **PHH fewer than 7 members without all 3 columns (Atta, PMF Rice, FRice)**
   -> verdict ``NOT_DONE`` ("Not Done"), even if the columns that *are*
   present were lifted correctly.
 * **An extra column beyond the scheme's expected columns** (e.g. PMF Rice
@@ -158,14 +162,17 @@ def expected_commodities(member_count: int, scheme: str = "") -> list[str]:
 
     * AAY scheme, more than 3 members -> Atta + SAAY Rice + FRice (3)
     * AAY scheme, 3 or fewer members   -> Atta + FRice (2)
-    * PHH/other, more than 7 members   -> Atta + FRice (2)
-    * PHH/other, 7 or fewer members    -> Atta + PMF Rice + FRice (3)
+    * NPHH, any member count           -> Atta + FRice (2)
+    * PHH/other, 7 or more members     -> Atta + FRice (2)
+    * PHH/other, fewer than 7 members  -> Atta + PMF Rice + FRice (3)
     """
     if (scheme or "").strip().upper() == "AAY":
         if member_count > 3:
             return ["Atta", "SAAY Rice", "FRice"]
         return ["Atta", "FRice"]
-    if member_count > 7:
+    if (scheme or "").strip().upper() == "NPHH":
+        return ["Atta", "FRice"]
+    if member_count >= 7:
         return ["Atta", "FRice"]
     return ["Atta", "PMF Rice", "FRice"]
 
@@ -371,10 +378,12 @@ def evaluate(parsed: ParsedResult, source: str = "live") -> dict:
             if member_count > 3 else
             f"{member_count} members, AAY scheme (3 or fewer): check Atta + FRice (2 confirmations)"
         )
-    elif member_count > 7:
-        household_rule = f"{member_count} members (>7): check Atta + FRice (2 confirmations)"
+    elif scheme == "NPHH":
+        household_rule = f"{member_count} members, NPHH scheme (any size): check Atta + FRice (2 confirmations)"
+    elif member_count >= 7:
+        household_rule = f"{member_count} members (7 or more): check Atta + FRice (2 confirmations)"
     else:
-        household_rule = f"{member_count} members (7 or fewer): check Atta + PMF Rice + FRice (3 confirmations)"
+        household_rule = f"{member_count} members (fewer than 7): check Atta + PMF Rice + FRice (3 confirmations)"
 
     return {
         "rc_number": parsed.rc_number,
