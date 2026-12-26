@@ -47,7 +47,7 @@
       <label><input type="radio" name="mode" value="manual" checked />
         <span><strong>Manual captcha (recommended)</strong><small>Portal image is shown; you type it. Always works.</small></span></label>
       <label><input type="radio" name="mode" value="random" />
-        <span><strong>Auto (recommended for whole file)</strong><small>First tries a fresh-session submit with a random code (no captcha reading needed), then OCR. Whole list runs by itself in the background; any failed card is skipped as Check Manually.</small></span></label>
+        <span><strong>Auto (recommended for whole file)</strong><small>First tries submitting with page scripts disabled (portal check is JS-only; any code passes), then OCR. Whole list runs by itself in the background; any failed card is skipped as Check Manually.</small></span></label>
       <label><input type="radio" name="mode" value="text" />
         <span><strong>Auto text</strong><small>Submit the fixed text below as captcha (blank/1234 = random 6-digit per card).</small></span></label>
       <label><input type="radio" name="mode" value="ocr" />

@@ -148,10 +148,11 @@ def _advance(job: dict):
 def _run_auto(job: dict, solver: str, captcha_text: str) -> dict:
     """Server-side loop for auto modes over the whole queue.
 
-    Strategy per card: "blind" first (fresh-session submit with a
-    random 6-digit code and NO captcha image fetch - the portal
-    accepts any code in sessions that never fetched the captcha, as
-    in the user's own browser), then OCR the captcha screenshot.
+    Strategy per card: "nojs" first (fill, then disable page scripts
+    and submit the plain form - the portal appears to validate the
+    captcha in JS only, and in the user's everyday browser any code
+    passes), then OCR the captcha screenshot. PC evidence: blind
+    fresh-session submits are still rejected server-side.
     A failing card never aborts the batch: it becomes a
     MANUAL_CHECK placeholder and the next card continues (browser
     relaunched if it died).
@@ -162,17 +163,16 @@ def _run_auto(job: dict, solver: str, captcha_text: str) -> dict:
         job["current_rc"] = rc
         done = None
         last_error = ""
-        # Blind (fresh session, no image fetched) first: one fast
-        # submit per card when the portal accepts any code there.
-        # OCR next (fresh captcha image, real reading) for sessions
-        # that do validate; without Tesseract, blind twice then fail
-        # fast to MANUAL_CHECK.
+        # No-script submit first (one fast submit per card when the
+        # portal's captcha check lives only in JS). OCR next with
+        # several fresh-image attempts (voting reader); without
+        # Tesseract, nojs twice then fail fast to MANUAL_CHECK.
         if solver == "ocr":
-            strategies = ["blind", "ocr", "ocr"] if ocr_ok else ["blind", "blind"]
+            strategies = ["nojs", "ocr", "ocr", "ocr"] if ocr_ok else ["nojs", "nojs"]
         elif solver == "text" and captcha_text and captcha_text != "1234":
-            strategies = ["fixed", "blind", "ocr"] if ocr_ok else ["fixed", "blind", "random"]
+            strategies = ["fixed", "nojs", "ocr", "ocr"] if ocr_ok else ["fixed", "nojs", "nojs"]
         else:
-            strategies = ["blind", "ocr", "ocr"] if ocr_ok else ["blind", "blind"]
+            strategies = ["nojs", "ocr", "ocr", "ocr"] if ocr_ok else ["nojs", "nojs"]
         for strat in strategies:
             try:
                 client.open_form()
@@ -186,7 +186,8 @@ def _run_auto(job: dict, solver: str, captcha_text: str) -> dict:
                     text = captcha_text
                 else:  # random / blind: submit a random 6-digit code
                     text = _random6()
-                status, parsed = client.submit(rc, text, blind=(strat == "blind"))
+                mode = strat if strat in ("blind", "noajax", "nojs") else "normal"
+                status, parsed = client.submit(rc, text, mode=mode)
             except EposError as exc:
                 last_error = str(exc)[:180]
                 if "TargetClosed" in str(exc) or "browser has been closed" in str(exc):

@@ -249,6 +249,7 @@ class BrowserEposClient:
         self._browser = None
         self._context = None
         self._page = None
+        self._xhr_log: list[str] = []  # xhr/fetch seen on the current submit
         self._started = False
         self._net_log: list[str] = []  # response/requestfailed diagnostics
         self.executable: str | None = None  # browser binary actually used
@@ -366,6 +367,10 @@ class BrowserEposClient:
         )
         pages = self._context.pages
         self._page = pages[0] if pages else await self._context.new_page()
+        try:
+            self._page.on("response", self._on_response)
+        except Exception:
+            pass
         self._page.set_default_timeout(int(self.timeout * 1000))
 
         async def _accept_dialog(dialog):
@@ -1006,6 +1011,14 @@ class BrowserEposClient:
         return None
 
 
+    def _on_response(self, response):
+        try:
+            req = response.request
+            if req.resource_type in ("xhr", "fetch"):
+                self._xhr_log.append(f"{response.status} {response.url}"[:180])
+        except Exception:
+            pass
+
     def fetch_captcha(self) -> CaptchaChallenge:
         return self._call(self._fetch_captcha())
 
@@ -1023,16 +1036,39 @@ class BrowserEposClient:
         image = await loc.screenshot()
         return CaptchaChallenge(image_bytes=image, content_type="image/png")
 
-    def submit(self, rc_number: str, captcha_text: str, blind: bool = False):
-        return self._call(self._submit(rc_number, captcha_text, blind),
+    def submit(self, rc_number: str, captcha_text: str, blind: bool = False,
+               mode: str | None = None):
+        mode = mode or ("blind" if blind else "normal")
+        return self._call(self._submit(rc_number, captcha_text, mode),
                           timeout_s=self.timeout * 2)
 
-    async def _submit(self, rc_number: str, captcha_text: str, blind: bool = False):
+    async def _submit(self, rc_number: str, captcha_text: str, mode: str = "normal"):
         if self.form is None:
             await self._open_form()
         page = self._page
         form = self.form
-        if blind:
+        self._xhr_log = []
+        blocked_xhr: list[str] = []
+        _block = None
+        if mode == "noajax":
+            # Block xhr/fetch for this submit: if the portal validates
+            # the captcha via an AJAX call that fails open, the plain
+            # form post then goes through (as in the user's browser).
+            async def _block_route(route):
+                try:
+                    if route.request.resource_type in ("xhr", "fetch"):
+                        blocked_xhr.append(route.request.url[:180])
+                        await route.abort()
+                    else:
+                        await route.continue_()
+                except Exception:
+                    pass
+            try:
+                await page.route("**/*", _block_route)
+                _block = _block_route
+            except Exception:
+                mode = "normal"
+        if mode == "blind":
             # Fresh-session submit: drop the session cookie so this POST
             # creates a server session that never fetched a captcha
             # image. In the user's own (long-lived) browser the portal
@@ -1104,13 +1140,35 @@ class BrowserEposClient:
         if submit_loc is None:
             submit_loc = page.locator(
                 'input[type="submit"], button[type="submit"], button').first
+        cdp = None
+        if mode == "nojs":
+            # Disable page JS right before submitting: portals that
+            # validate only in JS (AJAX/inline check) then submit the
+            # plain form and the server renders results. Fills are
+            # already done; Enter triggers native implicit submission.
+            try:
+                if form.captcha_field:
+                    await (await self._field_locator(form.captcha_field)).focus()
+            except Exception:
+                pass
+            try:
+                cdp = await page.context.new_cdp_session(page)
+                await cdp.send("Emulation.setScriptExecutionDisabled",
+                               {"value": True})
+                print("[browser] nojs submit: page scripts disabled, "
+                      "pressing Enter to submit the plain form", flush=True)
+            except Exception:
+                cdp = None
         try:
             # SPA submits often do not navigate at all: don't wait the
             # full timeout for a navigation that may never happen.
             async with page.expect_navigation(
                     wait_until="domcontentloaded",
                     timeout=min(5000, int(self.timeout * 1000))):
-                await submit_loc.click()
+                if mode == "nojs" and cdp is not None:
+                    await page.keyboard.press("Enter")
+                else:
+                    await submit_loc.click()
         except Exception:
             # Postback may not navigate (same-page update); give it a moment.
             try:
@@ -1121,9 +1179,43 @@ class BrowserEposClient:
             await page.wait_for_timeout(1000)
         html = await page.content()
         parsed = parse_result_html(html, rc_number_hint=rc_number)
-        if blind:
-            print(f"[browser] blind submit outcome: found={parsed.found} "
-                  f"captcha_error={parsed.captcha_error}", flush=True)
+        if _block is not None:
+            try:
+                await page.unroute("**/*", _block)
+            except Exception:
+                pass
+        if mode == "nojs" and cdp is not None:
+            # Fallback: Enter may not submit this form - raw CDP mouse
+            # click on the Submit button (locator clicks need JS).
+            if not parsed.found and not parsed.captcha_error:
+                try:
+                    box = await submit_loc.bounding_box()
+                    if box:
+                        x = box["x"] + box["width"] / 2
+                        y = box["y"] + box["height"] / 2
+                        for evt in ("mousePressed", "mouseReleased"):
+                            await cdp.send("Input.dispatchMouseEvent", {
+                                "type": evt, "x": x, "y": y,
+                                "button": "left", "clickCount": 1})
+                        await page.wait_for_timeout(1800)
+                        html = await page.content()
+                        parsed = parse_result_html(html, rc_number_hint=rc_number)
+                        print("[browser] nojs submit: CDP mouse-click "
+                              "fallback used", flush=True)
+                except Exception:
+                    pass
+            try:
+                await cdp.send("Emulation.setScriptExecutionDisabled",
+                               {"value": False})
+                await cdp.detach()
+            except Exception:
+                pass
+            cdp = None
+        if mode != "normal":
+            print(f"[browser] {mode} submit outcome: found={parsed.found} "
+                  f"captcha_error={parsed.captcha_error} "
+                  f"xhr={self._xhr_log[-4:]} blocked={blocked_xhr[-4:]}",
+                  flush=True)
         if parsed.captcha_error:
             try:
                 dbg = await page.evaluate("""() => ({
@@ -1135,8 +1227,10 @@ class BrowserEposClient:
                         : (e.value || '').slice(0, 20))),
                   text: (document.body?.innerText || '').slice(0, 250)
                 })""")
-                print(f"[browser] captcha rejected on submit (blind={blind}) "
-                      f"(filled before submit: {filled_debug}): {dbg}", flush=True)
+                print(f"[browser] captcha rejected on submit (mode={mode}) "
+                      f"(filled before submit: {filled_debug}) "
+                      f"xhr={self._xhr_log[-5:]} blocked={blocked_xhr[-5:]}: {dbg}",
+                      flush=True)
             except Exception:
                 pass
             try:

@@ -49,7 +49,7 @@ class FakeBrowserClient:
     def fetch_captcha(self):
         return CaptchaChallenge(image_bytes=b"\x89PNG-fake-browser")
 
-    def submit(self, rc_number, captcha_text, blind=False):
+    def submit(self, rc_number, captcha_text, blind=False, mode="normal"):
         parsed = parse_result_html(_load("sample_result.html"),
                                     rc_number_hint=rc_number)
         return "ok", parsed
@@ -524,7 +524,7 @@ def test_run_auto_random_solver_uses_random_6digit(monkeypatch):
         def fetch_captcha(self):
             return CaptchaChallenge(image_bytes=b"\x89PNG")
 
-        def submit(self, rc, text, blind=False):
+        def submit(self, rc, text, blind=False, mode="normal"):
             sent.append(text)
             parsed = parse_result_html(_load("sample_result.html"),
                                         rc_number_hint=rc)
@@ -570,7 +570,7 @@ def test_run_auto_card_error_does_not_abort_batch(monkeypatch):
         def fetch_captcha(self):
             return CaptchaChallenge(image_bytes=b"\x89PNG")
 
-        def submit(self, rc, text, blind=False):
+        def submit(self, rc, text, blind=False, mode="normal"):
             parsed = parse_result_html(_load("sample_result.html"),
                                         rc_number_hint=rc)
             return "ok", parsed
@@ -587,31 +587,31 @@ def test_run_auto_card_error_does_not_abort_batch(monkeypatch):
     assert job["results"][1]["verdict"] == "SUCCESS"
 
 
-def test_run_auto_blind_first_succeeds_without_fetching_captcha(monkeypatch):
+def test_run_auto_nojs_first_succeeds_without_fetching_captcha(monkeypatch):
     import app as app_module
 
     seen = []
 
-    class BlindClient:
+    class NoJsClient:
         def open_form(self):
             return FormInfo(rc_field="rc_no", captcha_field="captcha")
 
         def fetch_captcha(self):
-            raise AssertionError("blind success must not fetch the captcha image")
+            raise AssertionError("nojs success must not fetch the captcha image")
 
-        def submit(self, rc, text, blind=False):
-            seen.append((text, blind))
+        def submit(self, rc, text, blind=False, mode="normal"):
+            seen.append((text, mode))
             parsed = parse_result_html(_load("sample_result.html"), rc_number_hint=rc)
-            return ("ok", parsed) if blind else ("captcha_failed", parsed)
+            return ("ok", parsed) if mode == "nojs" else ("captcha_failed", parsed)
 
         def close(self):
             pass
 
     monkeypatch.setattr(app_module, "human_delay", lambda s=1.0: None)
-    job = {"client": BlindClient(), "queue": ["011000250386"], "results": [], "index": 0}
+    job = {"client": NoJsClient(), "queue": ["011000250386"], "results": [], "index": 0}
     out = app_module._run_auto(job, "random", "1234")
     assert out["done"]
-    assert seen and seen[0][1] is True  # blind was the first strategy
+    assert seen and seen[0][1] == "nojs"  # nojs was the first strategy
     assert len(seen[0][0]) == 6 and seen[0][0].isdigit()
     assert job["results"][0]["verdict"] == "SUCCESS"
 
@@ -626,7 +626,7 @@ def test_run_auto_placeholder_has_no_column_gate_noise(monkeypatch):
         def fetch_captcha(self):
             return CaptchaChallenge(image_bytes=b"\x89PNG")
 
-        def submit(self, rc, text, blind=False):
+        def submit(self, rc, text, blind=False, mode="normal"):
             parsed = parse_result_html("<html></html>", rc_number_hint=rc)
             return "captcha_failed", parsed
 
