@@ -11,9 +11,12 @@ Rules (as requested by the user, from the J&K ePOS portal layout):
   ``Atta`` and ``FRice``.
 * Household with **7 or fewer members** -> three columns are checked:
   ``Atta``, ``PMF Rice`` and ``FRice``.
-* **AAY scheme** households of **any member count** -> three columns:
+* **AAY scheme** households with **more than 3 members** -> three columns:
   ``Atta``, ``SAAY Rice`` and ``FRice`` (AAY entitlement columns, confirmed
-  from real portal results, including small households of 3 or fewer).
+  from a real portal screenshot: Atta 1 kg, SAAY Rice 35 kg, FRice 34 kg
+  for a 7-member AAY card). AAY with **3 or fewer members** -> ``Atta`` and
+  ``FRice`` only (confirmed from a real 1-member AAY result: Atta 1 kg,
+  FRice 34 kg, Bio Success - a completed card).
 
 The checker always cross-verifies every commodity that the portal shows
 in the *Entitlement* table against what appears under *Avail.Commodity*
@@ -21,8 +24,9 @@ in the *Transaction Details* table.
 
 Column-shape gate (strict):
 
-* **AAY scheme (any household size) with exactly Atta + SAAY Rice + FRice**
-  -> column check OK. Missing any of those columns -> ``NOT_DONE``.
+* **AAY scheme with exactly its rule columns** (Atta + SAAY Rice + FRice
+  when >3 members; Atta + FRice when 3 or fewer) -> column check OK.
+  Missing any of those columns -> ``NOT_DONE``.
 * **PHH >7 members with exactly the 2 columns (Atta, FRice)** -> column check OK.
 * **PHH 7 or fewer members without all 3 columns (Atta, PMF Rice, FRice)**
   -> verdict ``NOT_DONE`` ("Not Done"), even if the columns that *are*
@@ -152,12 +156,15 @@ class ParsedResult:
 def expected_commodities(member_count: int, scheme: str = "") -> list[str]:
     """Required portal columns for a household (scheme + member count).
 
-    * AAY scheme, any member count   -> Atta + SAAY Rice + FRice (3)
+    * AAY scheme, more than 3 members -> Atta + SAAY Rice + FRice (3)
+    * AAY scheme, 3 or fewer members   -> Atta + FRice (2)
     * PHH/other, more than 7 members   -> Atta + FRice (2)
     * PHH/other, 7 or fewer members    -> Atta + PMF Rice + FRice (3)
     """
     if (scheme or "").strip().upper() == "AAY":
-        return ["Atta", "SAAY Rice", "FRice"]
+        if member_count > 3:
+            return ["Atta", "SAAY Rice", "FRice"]
+        return ["Atta", "FRice"]
     if member_count > 7:
         return ["Atta", "FRice"]
     return ["Atta", "PMF Rice", "FRice"]
@@ -186,7 +193,7 @@ def evaluate(parsed: ParsedResult, source: str = "live") -> dict:
     availed = _availed_totals(parsed.transactions or [])
     scheme = (parsed.scheme or "").strip().upper()
     # SAAY Rice is AAY-specific: if a result omits/misreads the Scheme
-    # field but shows SAAY Rice, judge it by the AAY rule (any size).
+    # field but shows SAAY Rice, judge it by the AAY rule.
     if scheme != "PHH" and ("SAAY Rice" in entitlement or "SAAY Rice" in availed):
         scheme = "AAY"
     expected = expected_commodities(member_count, scheme)
@@ -286,10 +293,8 @@ def evaluate(parsed: ParsedResult, source: str = "live") -> dict:
         summary = "No member/entitlement record found for this ration card number. Check the number (keep leading zero)."
     elif missing_columns and (entitlement or member_count > 0):
         # Strict gate: all columns required by the applicable scheme
-        # rule must be shown (AAY: Atta + SAAY Rice + FRice at any
-        # household size; PHH: by member count). Missing a required
-        # column => Not Done, regardless of auth/lifting for present
-        # columns.
+        # rule must be shown. Missing a required column => Not Done,
+        # regardless of auth/lifting for present columns.
         verdict, label = "NOT_DONE", "Not Done"
         summary = (
             f"Not Done: {member_count} members, but portal entitlement does not show "
@@ -355,8 +360,9 @@ def evaluate(parsed: ParsedResult, source: str = "live") -> dict:
 
     if scheme == "AAY":
         household_rule = (
-            f"{member_count} members, AAY scheme (any household size): "
-            "check Atta + SAAY Rice + FRice (3 confirmations)"
+            f"{member_count} members, AAY scheme (>3): check Atta + SAAY Rice + FRice (3 confirmations)"
+            if member_count > 3 else
+            f"{member_count} members, AAY scheme (3 or fewer): check Atta + FRice (2 confirmations)"
         )
     elif member_count > 7:
         household_rule = f"{member_count} members (>7): check Atta + FRice (2 confirmations)"

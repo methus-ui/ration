@@ -33,6 +33,7 @@ import asyncio
 import calendar
 import datetime
 import glob
+import html
 import json
 import os
 import re
@@ -417,6 +418,54 @@ def _find_dict_list(obj: dict, *needles) -> list[dict]:
     return []
 
 
+def _collect_strings(value, out: list[str]) -> None:
+    if isinstance(value, str):
+        out.append(value)
+    elif isinstance(value, dict):
+        for v in value.values():
+            _collect_strings(v, out)
+    elif isinstance(value, list):
+        for v in value:
+            _collect_strings(v, out)
+
+
+def _clean_text(text: str) -> str:
+    """Unescape entities (&nbsp; etc.), strip tags, collapse whitespace."""
+    return " ".join(re.sub(r"<[^>]+>", " ", html.unescape(text or "")).split())
+
+
+def _find_scheme(obj, headings_text: str, whole_text: str) -> str:
+    """Scheme token from cleaned heading text, explicit keys, or payload.
+
+    Headings may carry &nbsp; entities or nested lists/dicts; callers
+    pass tag-stripped, unescaped text. Order: heading "Scheme : X"
+    first (authoritative portal label), then any explicit *scheme*
+    key in the payload, then the same search over all strings.
+    """
+    def _from_text(text: str) -> str:
+        m = re.search(r"(?i)scheme\s*[:\-]?\s*([A-Za-z][A-Za-z0-9]*)", text or "")
+        if m and m.group(1).upper() not in ("NBSP", "NULL", "NONE"):
+            return m.group(1).upper()
+        return ""
+
+    found = _from_text(headings_text)
+    if found:
+        return found
+    stack = [obj]
+    while stack:
+        cur = stack.pop()
+        if isinstance(cur, dict):
+            for k, v in cur.items():
+                if "scheme" in _compact_key(k) and isinstance(v, str) and v.strip():
+                    tok = re.sub(r"[^A-Za-z0-9]", "", v).upper()
+                    if tok and tok not in ("NBSP", "NULL", "NONE", "NA"):
+                        return tok
+                stack.append(v)
+        elif isinstance(cur, list):
+            stack.extend(cur)
+    return _from_text(whole_text)
+
+
 def _parse_sdms_json(obj: dict, rc_number: str):
     """Parse a Beneficiary JSON reply -> (ParsedResult, outcome).
 
@@ -434,13 +483,15 @@ def _parse_sdms_json(obj: dict, rc_number: str):
                              and "no data" in respmsg.lower()):
         return ParsedResult(rc_number=rc_number, found=False), "notfound"
 
-    headings_raw = " ".join(
-        str(v) for k, v in obj.items()
-        if "heading" in str(k).lower() and isinstance(v, str))
-    headings = " ".join(re.sub(r"<[^>]+>", " ", headings_raw).split())
-    if not re.search(r"scheme", headings, re.I):
-        whole = " ".join(re.sub(r"<[^>]+>", " ", json.dumps(obj)).split())
-        headings = f"{headings} {whole}" 
+    heading_parts: list[str] = []
+    for k, v in obj.items():
+        if "heading" in str(k).lower():
+            _collect_strings(v, heading_parts)
+    headings = " ".join(_clean_text(part) for part in heading_parts)
+    all_parts: list[str] = []
+    _collect_strings(obj, all_parts)
+    whole = " ".join(_clean_text(part) for part in all_parts)
+    scheme = _find_scheme(obj, headings, whole)
 
     def _rx(pattern):
         m = re.search(pattern, headings, re.I)
@@ -497,7 +548,7 @@ def _parse_sdms_json(obj: dict, rc_number: str):
         taluk=_rx(r"Taluk\s*:\s*([A-Za-z][A-Za-z ]*?)(?=FPS|Scheme|$)"),
         fps_id=_rx(r"FPS\s*Id\s*:\s*(\d+)"),
         fps_status=_rx(r"Status\s*:\s*(\w+)"),
-        scheme=_rx(r"Scheme\s*:\s*([A-Za-z0-9]+)"),
+        scheme=scheme,
         found=bool(members or entitlement),
         members=members, entitlement=entitlement,
         authentications=authentications, transactions=transactions,

@@ -817,3 +817,43 @@ def test_parse_sdms_json_plural_auth_key_and_html_heading():
     assert parsed.authentications[0].error_code == "100"
     assert parsed.transactions[0].commodities == {
         "Atta": 1.0, "SAAY Rice": 35.0, "FRice": 34.0}
+
+
+def test_parse_sdms_json_small_aay_nbsp_heading():
+    # User screenshot RC 011000250081: 1-member AAY, Done with only
+    # Atta + FRice. Heading carries &nbsp; entities; scheme must still
+    # be detected as AAY so the card is judged by the AAY <=3 rule.
+    import json as _json
+
+    from ration_check.browser_client import _parse_direct_response
+    from ration_check.logic import evaluate
+
+    payload = {
+        "respcode": "200", "respmsg": "Success",
+        "benficaryMemberHeading": (
+            "District&nbsp;:&nbsp;Budgam Taluk&nbsp;:&nbsp;Magam B "
+            "FPS Id&nbsp;:&nbsp;100201300032 Status&nbsp;:&nbsp;online "
+            "Scheme&nbsp;:&nbsp;AAY"),
+        "benficaryMemberList": [
+            {"slNo": 1, "memberName": "Mehmooda Bano",
+             "memberId": "01100025008101", "gender": "Female",
+             "status": "Active", "uid": "seeded",
+             "verificationStatus": "XXXX-XXXX-0802"}],
+        "benficaryEntitlementHeading": "Entitlement for RC :011000250081",
+        "benficaryEntitlementList": [{"atta": 1.0, "fRice": 34.0}],
+        "benficaryAuthenticationsList": [
+            {"fpsId": "100201300032", "authType": "Bio",
+             "memberName": "Mehmooda Bano", "errorCode": "100",
+             "errorDesc": "Success", "date": "20-12-2026", "totalAuth": "1"}],
+        "benficaryTransList": [
+            {"memberName": "Mehmooda Bano", "month": "December",
+             "year": "2026", "date": "20-12-2026", "availType": "Bio",
+             "atta": 1, "fRice": 34}],
+    }
+    parsed, outcome = _parse_direct_response(_json.dumps(payload), "011000250081")
+    assert outcome == "ok" and parsed.found
+    assert parsed.scheme == "AAY"
+    assert parsed.entitlement == {"Atta": 1.0, "FRice": 34.0}
+    result = evaluate(parsed, source="live")
+    assert result["expected_commodities"] == ["Atta", "FRice"]
+    assert result["verdict"] == "SUCCESS"
