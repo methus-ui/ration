@@ -266,37 +266,23 @@ def _sdms_endpoint(url: str) -> str:
 def _direct_payloads(rc_number: str, month: str | None, year: str | None) -> list[dict]:
     """JSON payload variants for the sdms submit endpoint.
 
-    PC evidence: /Epos_Spring/sdms/SRC_Trans_Int rejects
-    form-urlencoded ("Content type ... not supported") - page JS
-    posts JSON, and replies {"respcode": ..., "beneficaryMemberList":
-    ...}. Month/year are required (500 "Invalid month parameter"
-    without). The exact RC key is confirmed from captured POSTDATA
-    logs; variants cover the plausible spellings until then.
+    PC-proven: the DTO requires literal ``captcha`` and numeric
+    ``month``/``year`` (400 "captcha is required" / 500 "Invalid
+    month parameter" otherwise). Only the RC key spelling is still
+    unconfirmed, so the plausible variants are tried in order.
     """
     my: dict[str, str] = {}
     if month:
         my["month"] = month
     if year:
         my["year"] = year
-    month_name = ""
-    try:
-        month_name = calendar.month_name[int(month)] if month else ""
-    except Exception:
-        month_name = ""
-    payloads = [
+    return [
         {"rc_no": rc_number, "captcha": "123456", **my},
         {"rcNo": rc_number, "captcha": "123456", **my},
+        {"rcno": rc_number, "captcha": "123456", **my},
         {"rc": rc_number, "captcha": "123456", **my},
         {"rcNumber": rc_number, "captcha": "123456", **my},
-        {"rc_no": rc_number, "captchaText": "123456", **my},
     ]
-    if month_name:
-        payloads.append({"rc_no": rc_number, "captcha": "123456",
-                         "monthName": month_name, "year": year})
-        payloads.append({"rcNo": rc_number, "captcha": "123456",
-                         "monthName": month_name, "year": year})
-    payloads.append({"rc_no": rc_number, "captcha": "123456"})
-    return payloads
 
 
 def _html_fragments(text: str) -> list[str]:
@@ -528,25 +514,16 @@ def _parse_direct_response(text: str, rc_number: str):
 
 
 async def _page_month_year(page):
-    """Current Month/Year select values from the live form (or today)."""
-    month = year = None
-    try:
-        selects = await page.evaluate(
-            """() => [...document.querySelectorAll('select')].map(s => ({
-              value: s.value || '',
-              text: (s.options[s.selectedIndex]?.text || '').trim()
-            }))""")
-        for sel in selects or []:
-            v = str(sel.get("value") or "").strip()
-            t = str(sel.get("text") or "").strip()
-            if year is None and re.fullmatch(r"\d{4}", v or t):
-                year = v or t
-            elif month is None and re.fullmatch(r"(0?[1-9]|1[0-2])", v or t):
-                month = v or t
-    except Exception:
-        pass
+    """Month/year for the Beneficiary query: the current month.
+
+    The on-page selects are populated asynchronously (putMonths /
+    putYears XHRs) and a reload leaves January selected, which made
+    directpost query January and always get "No data found". The
+    app checks the current month - the portal's own default - so
+    use today's date deterministically.
+    """
     today = datetime.date.today()
-    return month or str(today.month), year or str(today.year)
+    return str(today.month), str(today.year)
 
 
 class BrowserEposClient:
@@ -1446,10 +1423,10 @@ class BrowserEposClient:
                 saw_captcha_error = True
                 last_parsed = parsed
                 break
-            if status_code >= 400:
-                saw_http_error = True
-            elif outcome == "captcha" or parsed.captcha_error:
+            if outcome == "captcha" or parsed.captcha_error:
                 saw_captcha_error = True
+            elif status_code >= 400:
+                saw_http_error = True
             else:
                 saw_notfound200 = True
             print(f"[browser] directpost rejected snippet: {snippet!r}",

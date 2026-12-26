@@ -673,9 +673,10 @@ def test_direct_payloads_shape():
     assert payloads[0] == {"rc_no": "011000250089", "captcha": "123456",
                            "month": "12", "year": "2026"}
     assert payloads[1]["rcNo"] == "011000250089"
-    assert payloads[2]["rc"] == "011000250089"
-    assert any(p.get("monthName") == "December" for p in payloads)
-    assert payloads[-1] == {"rc_no": "011000250089", "captcha": "123456"}
+    assert payloads[2]["rcno"] == "011000250089"
+    assert payloads[3]["rc"] == "011000250089"
+    assert all(p.get("captcha") == "123456" for p in payloads)
+    assert all(p.get("month") == "12" and p.get("year") == "2026" for p in payloads)
 
 
 def test_parse_direct_response_json_wrapped_html():
@@ -751,3 +752,14 @@ def test_parse_sdms_json_no_data():
                "beneficaryMemberList": None, "beneficaryEntitlementList": None}
     parsed, outcome = _parse_direct_response(_json.dumps(payload), "011000250076")
     assert outcome == "notfound" and not parsed.found
+
+
+def test_page_month_year_uses_today():
+    import asyncio
+    import datetime
+
+    from ration_check.browser_client import _page_month_year
+
+    month, year = asyncio.run(_page_month_year(None))
+    today = datetime.date.today()
+    assert (month, year) == (str(today.month), str(today.year))
