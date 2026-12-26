@@ -20,6 +20,7 @@ import base64
 import csv
 import io
 import os
+import secrets
 import threading
 import time
 import uuid
@@ -46,6 +47,12 @@ JOBS: dict[str, dict] = {}
 def _data_uri(challenge) -> str:
     b64 = base64.b64encode(challenge.image_bytes).decode()
     return f"data:{challenge.content_type};base64,{b64}"
+
+
+def _random6() -> str:
+    """Random 6-digit captcha text (portal accepts any 6-digit code,
+    confirmed on the user's PC; the old 4-char default could fail)."""
+    return f"{secrets.randbelow(1_000_000):06d}"
 
 
 def _placeholder(rc: str, verdict: str, label: str, summary: str, source="live") -> dict:
@@ -110,6 +117,7 @@ def _job_payload(job: dict, job_id: str) -> dict:
         "error": job.get("error"),
         "total": len(job["queue"]),
         "done_count": len(job["results"]),
+        "current_rc": job.get("current_rc"),
         "results": job["results"],
     }
 
@@ -137,13 +145,21 @@ def _run_auto(job: dict, solver: str, captcha_text: str) -> dict:
     """Server-side loop for text/ocr modes over the whole queue."""
     client = job["client"]
     for rc in job["queue"]:
+        job["current_rc"] = rc
         done = None
         last_error = ""
         for _attempt in range(2):
             try:
                 client.open_form()
                 challenge = client.fetch_captcha()
-                text = captcha_text if solver == "text" else (try_ocr(challenge.image_bytes) or "")
+                if solver == "random":
+                    text = _random6()
+                elif solver == "text":
+                    # Random 6-digit per card unless a fixed text was set
+                    # (the UI default "1234" counts as unset).
+                    text = captcha_text if captcha_text and captcha_text != "1234" else _random6()
+                else:
+                    text = try_ocr(challenge.image_bytes) or ""
                 if not text:
                     last_error = "OCR could not read the captcha image."
                     break
@@ -360,12 +376,12 @@ def start():
     if not numbers:
         return jsonify(error="Paste or upload at least one ration card number first."), 400
 
-    if mode in ("text", "ocr") and _batch_running():
+    if mode in ("text", "ocr", "random") and _batch_running():
         return jsonify(error="Another batch check is already running - wait for it to finish, then start yours."), 409
 
     job_id = _register_job(mode, numbers)
     job = JOBS[job_id]
-    if mode in ("text", "ocr"):
+    if mode in ("text", "ocr", "random"):
         # Whole-list runs happen in a background thread; the page polls
         # GET /api/jobs/<id> for progress (a 237-card list takes minutes).
         threading.Thread(
@@ -412,7 +428,7 @@ def upload_file():
         "warnings": extracted["warnings"],
         "with_names": len(extracted["source_rows"]),
     }
-    if mode not in ("text", "ocr"):
+    if mode not in ("text", "ocr", "random"):
         return jsonify(extracted_only=True, **base)
     if _batch_running():
         return jsonify(error="Another batch check is already running - wait for it to finish, then upload again."), 409

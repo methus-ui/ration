@@ -510,3 +510,46 @@ def test_browser_open_form_fast_path_known_url():
     assert form2.rc_field
     # Second open goes straight to the known form URL (no homepage dance)
     assert client._page.gotos[0] == "https://epos.jk.gov.in/SRC_Trans_Int"
+
+
+def test_run_auto_random_solver_uses_random_6digit(monkeypatch):
+    import app as app_module
+
+    sent = []
+
+    class FakeClient:
+        def open_form(self):
+            return FormInfo(rc_field="rc_no", captcha_field="captcha")
+
+        def fetch_captcha(self):
+            return CaptchaChallenge(image_bytes=b"\x89PNG")
+
+        def submit(self, rc, text):
+            sent.append(text)
+            parsed = parse_result_html(_load("sample_result.html"),
+                                        rc_number_hint=rc)
+            return "ok", parsed
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(app_module, "human_delay", lambda s=1.0: None)
+
+    def run(solver, captcha_text):
+        sent.clear()
+        job = {"client": FakeClient(), "queue": ["011000250386"],
+               "results": [], "index": 0}
+        out = app_module._run_auto(job, solver, captcha_text)
+        assert out["done"] and len(job["results"]) == 1
+        return job
+
+    job = run("random", "1234")
+    assert len(sent[0]) == 6 and sent[0].isdigit()
+    assert job.get("current_rc") == "011000250386"
+    assert app_module._job_payload(job, "j1")["current_rc"] == "011000250386"
+
+    run("text", "1234")  # UI default counts as unset -> random 6-digit
+    assert len(sent[0]) == 6 and sent[0].isdigit()
+
+    run("text", "999888")  # explicit fixed text respected
+    assert sent[0] == "999888"

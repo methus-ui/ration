@@ -278,13 +278,17 @@ function finishRun(finalResults) {
 function stopPolling() {
   if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
 }
-function updateBatch(doneCount, total, status) {
+function updateBatch(doneCount, total, status, currentRc) {
   els.batchWrap.hidden = false;
   els.resultsCard.hidden = false;
   els.batchBar.style.width = `${total ? (doneCount / total) * 100 : 0}%`;
+  let extra = "";
+  if (currentRc) extra = ` Now checking ${currentRc}…`;
+  else if (!doneCount && status === "running")
+    extra = " Opening the portal for the first card in the background browser — this can take up to a minute, please wait…";
   els.batchStatus.textContent =
-    `Checking ${doneCount} of ${total} card(s)… (${status}) — results appear below as they complete. ` +
-    "You can leave this tab open; download the result file when finished.";
+    `Checking ${doneCount} of ${total} card(s)… (${status}).${extra} ` +
+    "Results appear below as they complete. You can leave this tab open; download the result file when finished.";
 }
 function startPolling() {
   stopPolling();
@@ -295,7 +299,7 @@ function startPolling() {
       const data = await resp.json().catch(() => ({}));
       if (!resp.ok) throw new Error(data.error || `Status check failed (${resp.status})`);
       if (Array.isArray(data.results)) results = data.results;
-      updateBatch(data.done_count || 0, data.total || 0, data.status || "");
+      updateBatch(data.done_count || 0, data.total || 0, data.status || "", data.current_rc || "");
       renderResults();
       if (data.status === "done") {
         stopPolling(); setBusy(false);
@@ -338,7 +342,7 @@ async function uploadWholeFile(file) {
     els.count.textContent =
       `✓ Extracted ${data.count} RC number(s) from ${data.file_name} (${data.method}${namesNote})`;
     if (data.extracted_only) {
-      els.count.textContent += " — now press Start Cross-Check (Manual mode asks captcha per card; Auto Text/OCR checks the whole file in one go).";
+      els.count.textContent += " — now press Start Cross-Check (Manual asks captcha per card; Auto modes check the whole file in one go).";
       setBusy(false);
       return;
     }
@@ -365,6 +369,9 @@ async function startRun(modeOverride) {
   results = []; renderResults(); els.resultsCard.hidden = true;
   els.captchaCard.hidden = true; els.batchWrap.hidden = true;
   setBusy(true);
+  els.count.textContent = mode === "manual"
+    ? "Opening the NIC portal in the background browser… first card can take up to a minute — please wait (no window will pop up)."
+    : "Starting background check… first card can take up to a minute while the portal opens.";
   try {
     const data = await postJson("/api/start", {
       numbers, mode, captcha_text: els.autoCaptcha.value.trim() || "1234",
@@ -391,6 +398,7 @@ async function submitCaptcha() {
   const text = els.captchaInput.value.trim();
   if (!text) { els.captchaMsg.textContent = "Type the captcha shown in the image first."; return; }
   setBusy(true); showError("");
+  els.captchaMsg.textContent = "Submitting… (a few seconds is normal; the next card opens automatically)";
   try {
     const data = await postJson("/api/captcha", { job_id: jobId, captcha_text: text });
     if (data.results) results = data.results;

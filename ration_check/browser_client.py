@@ -436,7 +436,7 @@ class BrowserEposClient:
     # -- form flow (mirror EposClient) ------------------------------------
     def open_form(self):
         try:
-            self.form = self._call(self._open_form())
+            self.form = self._call(self._open_form(), timeout_s=self.timeout * 3)
             return self.form
         except EposError as first:
             # Headed window was closed mid-check (users see a flipping
@@ -449,7 +449,7 @@ class BrowserEposClient:
                 self._started = False
                 self.headless = True
                 try:
-                    self.form = self._call(self._open_form())
+                    self.form = self._call(self._open_form(), timeout_s=self.timeout * 3)
                     return self.form
                 except EposError as second:
                     raise EposError(
@@ -474,7 +474,7 @@ class BrowserEposClient:
             self._extra_launch_args = [
                 f"--host-resolver-rules=MAP {host} {doh_ip}"]
             try:
-                self.form = self._call(self._open_form())
+                self.form = self._call(self._open_form(), timeout_s=self.timeout * 3)
                 return self.form
             except EposError as second:
                 raise EposError(
@@ -609,7 +609,8 @@ class BrowserEposClient:
         status = None
         try:
             resp = await self._page.goto(
-                url, wait_until="commit", timeout=int(self.timeout * 1000))
+                url, wait_until="commit",
+                timeout=int(min(self.timeout, 15.0) * 1000))
             status = resp.status if resp is not None else None
         except Exception as exc:  # noqa: BLE001
             form = await self._try_discover(attempts, snapshot=True)
@@ -996,7 +997,7 @@ class BrowserEposClient:
         return CaptchaChallenge(image_bytes=image, content_type="image/png")
 
     def submit(self, rc_number: str, captcha_text: str):
-        return self._call(self._submit(rc_number, captcha_text))
+        return self._call(self._submit(rc_number, captcha_text), timeout_s=self.timeout * 2)
 
     async def _submit(self, rc_number: str, captcha_text: str):
         if self.form is None:
@@ -1029,8 +1030,11 @@ class BrowserEposClient:
             submit_loc = page.locator(
                 'input[type="submit"], button[type="submit"], button').first
         try:
+            # SPA submits often do not navigate at all: don't wait the
+            # full timeout for a navigation that may never happen.
             async with page.expect_navigation(
-                    wait_until="domcontentloaded", timeout=int(self.timeout * 1000)):
+                    wait_until="domcontentloaded",
+                    timeout=min(5000, int(self.timeout * 1000))):
                 await submit_loc.click()
         except Exception:
             # Postback may not navigate (same-page update); give it a moment.

@@ -46,15 +46,17 @@
     <div class="modes">
       <label><input type="radio" name="mode" value="manual" checked />
         <span><strong>Manual captcha (recommended)</strong><small>Portal image is shown; you type it. Always works.</small></span></label>
+      <label><input type="radio" name="mode" value="random" />
+        <span><strong>Auto — any 6-digit captcha (recommended for whole file)</strong><small>Portal accepts any 6-digit code: a random one is submitted per card. Whole list runs by itself in the background.</small></span></label>
       <label><input type="radio" name="mode" value="text" />
-        <span><strong>Auto text</strong><small>Submit a fixed text as captcha (tries if portal accepts it).</small></span></label>
+        <span><strong>Auto text</strong><small>Submit the fixed text below as captcha (blank/1234 = random 6-digit per card).</small></span></label>
       <label><input type="radio" name="mode" value="ocr" />
         <span><strong>Auto OCR</strong><small>Read captcha image automatically (<span id="ocrState">checking…</span>).</small></span></label>
       <label><input type="radio" name="mode" value="demo" />
         <span><strong>Demo — no internet</strong><small>Screenshot example (011000250386) + sample cases.</small></span></label>
     </div>
     <div class="row" id="autoTextRow" hidden>
-      <label for="autoCaptcha">Captcha text to auto-submit:</label>
+      <label for="autoCaptcha">Fixed captcha text (Auto text mode only; leave 1234 for random 6-digit):</label>
       <input id="autoCaptcha" value="1234" size="10" />
     </div>
     <p class="hint" id="modeHint">Manual mode: numbers are checked one by one. For each number the portal captcha image appears below — type it, press Submit Captcha.</p>

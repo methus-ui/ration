@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import secrets
 import subprocess
 import sys
 
@@ -66,7 +67,12 @@ def check_auto(client: EposClient, rc: str, solver: str, captcha_text: str) -> d
     for _attempt in range(2):
         client.open_form()
         challenge = client.fetch_captcha()
-        text = captcha_text if solver == "text" else (try_ocr(challenge.image_bytes) or "")
+        if solver == "random":
+            text = f"{secrets.randbelow(1_000_000):06d}"
+        elif solver == "text":
+            text = captcha_text if captcha_text != "1234" else f"{secrets.randbelow(1_000_000):06d}"
+        else:
+            text = try_ocr(challenge.image_bytes) or ""
         if not text:
             return _placeholder(rc, "OCR could not read the captcha - use --mode manual.")
         status, parsed = client.submit(rc, text)
@@ -80,7 +86,7 @@ def main(argv=None) -> int:
     ap.add_argument("--rc", nargs="*", default=[], help="ration card number(s)")
     ap.add_argument("--file", help="text/csv file with ration card numbers (one per line)")
     ap.add_argument("--pdf", help="whole PDF index file - RC numbers are extracted from it automatically")
-    ap.add_argument("--mode", choices=["manual", "text", "ocr"], default="manual")
+    ap.add_argument("--mode", choices=["manual", "text", "ocr", "random"], default="manual")
     ap.add_argument("--transport", choices=["auto", "http", "browser"], default="auto",
                     help="auto: HTTP first, real Chromium fallback on HTTP 404 (default); "
                          "browser: always drive real Chromium; http: scripted requests only")
