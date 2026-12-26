@@ -150,16 +150,20 @@ def _run_auto(job: dict, solver: str, captcha_text: str) -> dict:
     continues (browser relaunched if it died).
     """
     client = job["client"]
+    ocr_ok = ocr_available()  # once per batch, not per card/attempt
     for rc in job["queue"]:
         job["current_rc"] = rc
         done = None
         last_error = ""
+        # Validated alphanumeric captchas: OCR first when available
+        # (random digits cannot match); without OCR, random tries are
+        # the only automated chance and fail fast to MANUAL_CHECK.
         if solver == "ocr":
-            strategies = ["ocr", "random", "ocr"]
+            strategies = ["ocr", "ocr"] if ocr_ok else ["random", "random"]
         elif solver == "text" and captcha_text and captcha_text != "1234":
-            strategies = ["fixed", "random", "ocr"]
+            strategies = ["fixed", "ocr"] if ocr_ok else ["fixed", "random"]
         else:
-            strategies = ["random", "ocr", "random"]
+            strategies = ["ocr", "ocr"] if ocr_ok else ["random", "random"]
         for strat in strategies:
             try:
                 client.open_form()

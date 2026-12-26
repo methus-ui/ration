@@ -1039,6 +1039,19 @@ class BrowserEposClient:
             await page.wait_for_timeout(300)
         except Exception:
             pass
+        filled_debug = ""
+        try:
+            filled_debug = await page.evaluate(
+                """([rcf, capf]) => {
+                  const get = f => document.querySelector('[name="' + f + '"]')
+                    || document.getElementById(f);
+                  const rcEl = rcf ? get(rcf) : null;
+                  const capEl = capf ? get(capf) : null;
+                  return 'rc=' + (rcEl ? rcEl.value : '?') +
+                    ' captchaLen=' + (capEl ? (capEl.value || '').length : '?');
+                }""", [form.rc_field or "", form.captcha_field or ""])
+        except Exception:
+            pass
         # Month/Year selects keep the page's pre-selected values (the
         # current month, as in a normal browser visit).
         submit_loc = None
@@ -1106,7 +1119,8 @@ class BrowserEposClient:
                         : (e.value || '').slice(0, 20))),
                   text: (document.body?.innerText || '').slice(0, 250)
                 })""")
-                print(f"[browser] captcha rejected on submit: {dbg}", flush=True)
+                print(f"[browser] captcha rejected on submit "
+                      f"(filled before submit: {filled_debug}): {dbg}", flush=True)
             except Exception:
                 pass
             try:
