@@ -186,3 +186,112 @@ def test_want_headless_env_override(monkeypatch):
     assert want_headless() is False
     monkeypatch.setenv("EPOS_BROWSER_HEADLESS", "1")
     assert want_headless() is True
+
+
+class _FakeResponse:
+    def __init__(self, status):
+        self.status = status
+
+
+class _FakePage:
+    """Minimal async page double driven by a handler(url, page) callable.
+
+    Handler returns (status, html) or an Exception instance to raise
+    (it may set page.url/page._html first to simulate landing despite
+    goto raising, e.g. ERR_ABORTED on redirect).
+    """
+
+    def __init__(self, handler):
+        self.handler = handler
+        self.url = ""
+        self._html = ""
+        self.gotos = []
+
+    async def goto(self, url, wait_until=None, timeout=None, referer=None):
+        self.gotos.append(url)
+        result = self.handler(url, self)
+        if isinstance(result, Exception):
+            raise result
+        status, html = result
+        self.url = url
+        self._html = html
+        return _FakeResponse(status)
+
+    async def content(self):
+        return self._html
+
+    async def wait_for_timeout(self, ms):
+        pass
+
+    async def wait_for_load_state(self, state, timeout=None):
+        pass
+
+    def on(self, event, handler):
+        pass
+
+
+def _browser_client_with_page(handler):
+    client = BrowserEposClient(
+        base_url="https://epos.jk.gov.in/SRC_Trans_Int", timeout=5, headless=True)
+    client._page = _FakePage(handler)
+    return client
+
+
+def test_browser_open_form_visits_homepage_first_for_cookies():
+    import asyncio
+
+    state = {"home": False}
+
+    def handler(url, page):
+        if url.rstrip("/") == "https://epos.jk.gov.in":
+            state["home"] = True
+            return 200, "<html><body>dashboard</body></html>"
+        if "SRC_Trans_Int" in url:
+            if state["home"]:
+                return 200, _load("form_page.html")
+            return 404, "<html><body>404</body></html>"
+        return 404, ""
+
+    client = _browser_client_with_page(handler)
+    form = asyncio.run(client._open_form())
+    assert form.rc_field
+    assert client._page.gotos[0].rstrip("/") == "https://epos.jk.gov.in"
+
+
+def test_browser_open_form_reports_every_attempt_on_failure():
+    import asyncio
+
+    def handler(url, page):
+        if url.rstrip("/") == "https://epos.jk.gov.in":
+            return RuntimeError("net::ERR_CONNECTION_CLOSED")
+        if url == "https://epos.jk.gov.in/SRC_Trans_Int":
+            return 404, "<html><body>404</body></html>"
+        return RuntimeError("net::ERR_ABORTED")
+
+    client = _browser_client_with_page(handler)
+    try:
+        asyncio.run(client._open_form())
+        raise AssertionError("expected EposError")
+    except EposError as exc:
+        message = str(exc)
+    assert "Attempts:" in message
+    assert "homepage" in message and "ERR_CONNECTION_CLOSED" in message
+    assert "HTTP 404" in message
+    assert "ERR_ABORTED" in message
+
+
+def test_browser_open_form_salvages_form_when_goto_raises():
+    import asyncio
+
+    def handler(url, page):
+        if url.rstrip("/") == "https://epos.jk.gov.in":
+            return 200, "<html><body>dashboard</body></html>"
+        if "SRC_Trans_Int" in url:
+            page.url = url
+            page._html = _load("form_page.html")
+            return RuntimeError("net::ERR_ABORTED")
+        return 404, ""
+
+    client = _browser_client_with_page(handler)
+    form = asyncio.run(client._open_form())
+    assert form.rc_field == "ctl00_MainContent_txtRCNo"

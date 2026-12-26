@@ -6,3 +6,4 @@ results.csv
 .pytest_cache/
 
 ration-crosscheck.zip
+.browser-profile/

@@ -201,10 +201,10 @@ def check_site_health(base_url: str | None = None, timeout: float = 10.0,
                         except Exception:
                             pass
             except Exception as exc:  # noqa: BLE001
+                detail = " ".join(f"{exc.__class__.__name__}: {exc}".split())
                 steps.append(_step(
                     "Real browser (Chromium)", "fail",
-                    f"Chromium could not open the form ({exc.__class__.__name__}: "
-                    f"{str(exc)[:220]}).", started_b))
+                    f"Chromium could not open the form ({detail[:1200]}).", started_b))
 
     # 4) Form fields + 5) Captcha image ----------------------------------
     if form_info is not None:

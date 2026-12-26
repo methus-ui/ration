@@ -291,7 +291,7 @@ def site_health():
 def download_zip():
     """Whole app as a ZIP, so the user can run it on their own PC."""
     root = os.path.dirname(os.path.abspath(__file__))
-    skip_dirs = {".venv", ".git", "__pycache__", ".pytest_cache", ".mypy_cache"}
+    skip_dirs = {".venv", ".git", "__pycache__", ".pytest_cache", ".mypy_cache", ".browser-profile"}
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
         for dirpath, dirnames, filenames in os.walk(root):

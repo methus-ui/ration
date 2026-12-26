@@ -54,6 +54,10 @@ _LAUNCH_ARGS = [
     "--no-sandbox",
     "--disable-dev-shm-usage",
     "--disable-gpu",
+    # NIC certs/front-end can trip newer Chromium TLS/cert handling;
+    # the user's own browser evidently sails through, so match that.
+    "--ignore-certificate-errors",
+    "--disable-features=PostQuantumKyber",
 ]
 
 # Where a system Chrome/Chromium may already live (user's working
@@ -163,6 +167,7 @@ class BrowserEposClient:
         self._context = None
         self._page = None
         self._started = False
+        self._net_log: list[str] = []  # response/requestfailed diagnostics
 
     # -- dedicated loop thread -------------------------------------------
     def _ensure_loop(self) -> asyncio.AbstractEventLoop:
@@ -206,35 +211,74 @@ class BrowserEposClient:
             )
         return EposError(f"Real-browser check failed ({text[:300]}). {INSTALL_HINT}")
 
+    def _profile_dir(self) -> str | None:
+        """Persistent profile dir (cookies survive between runs, like
+        the user's own browser). None when ephemeral is requested."""
+        if os.environ.get("EPOS_BROWSER_EPHEMERAL", "").strip().lower() \
+                in ("1", "true", "yes", "on"):
+            return None
+        override = os.environ.get("EPOS_BROWSER_PROFILE", "").strip()
+        if override:
+            return override
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        return os.path.join(root, ".browser-profile")
+
     async def _start(self):
         from playwright.async_api import async_playwright
 
         self._pw = await async_playwright().start()
         exe = os.environ.get("EPOS_BROWSER_EXECUTABLE", "").strip() \
             or find_chromium_executable()
-        kwargs: dict = {"headless": self.headless, "args": _LAUNCH_ARGS}
+        ctx_kwargs: dict = {
+            "user_agent": _USER_AGENT,
+            "locale": "en-IN",
+            "viewport": {"width": 1366, "height": 850},
+            "ignore_https_errors": True,
+        }
+        launch_kwargs: dict = {"args": _LAUNCH_ARGS}
         if exe:
-            kwargs["executable_path"] = exe
-        try:
-            self._browser = await self._pw.chromium.launch(**kwargs)
-        except Exception:
-            if self.headless:
-                raise
-            # Headed launch can fail without a usable display; retry headless.
-            kwargs["headless"] = True
-            self.headless = True
-            self._browser = await self._pw.chromium.launch(**kwargs)
-        self._context = await self._browser.new_context(
-            user_agent=_USER_AGENT,
-            locale="en-IN",
-            viewport={"width": 1366, "height": 850},
-            ignore_https_errors=True,
-        )
+            launch_kwargs["executable_path"] = exe
+
+        # Try, in order: preferred display mode with persistent profile,
+        # then ephemeral, then headless ephemeral. Persistent first so
+        # portal cookies persist across runs (fresh ephemeral profiles
+        # navigating straight to the form URL got 404/error where the
+        # user's warmed-up real browser works).
+        attempts: list[tuple[bool, bool]] = []
+        for cand in ((self.headless, True), (self.headless, False), (True, False)):
+            if cand not in attempts:
+                attempts.append(cand)
+        profile = self._profile_dir()
+        last_exc: Exception | None = None
+        used_persistent = False
+        for headless, persistent in attempts:
+            try:
+                if persistent and profile:
+                    os.makedirs(profile, exist_ok=True)
+                    self._context = await self._pw.chromium.launch_persistent_context(
+                        profile, headless=headless, **launch_kwargs, **ctx_kwargs)
+                    self._browser = None
+                    used_persistent = True
+                else:
+                    self._browser = await self._pw.chromium.launch(
+                        headless=headless, **launch_kwargs)
+                    self._context = await self._browser.new_context(**ctx_kwargs)
+                    used_persistent = False
+                self.headless = headless
+                break
+            except Exception as exc:  # noqa: BLE001 - try next launch mode
+                last_exc = exc
+                self._context = None
+                self._browser = None
+        else:
+            raise last_exc if last_exc is not None else RuntimeError("browser launch failed")
+        _ = used_persistent  # profile persistence is best-effort; ephemeral is fine
         await self._context.add_init_script(
             "Object.defineProperty(navigator, 'webdriver', "
             "{get: () => undefined, configurable: true});"
         )
-        self._page = await self._context.new_page()
+        pages = self._context.pages
+        self._page = pages[0] if pages else await self._context.new_page()
         self._page.set_default_timeout(int(self.timeout * 1000))
 
         async def _accept_dialog(dialog):
@@ -243,7 +287,23 @@ class BrowserEposClient:
             except Exception:
                 pass
 
+        def _on_response(resp):
+            try:
+                self._net_log.append(f"RESP {resp.status} {resp.url}")
+            except Exception:
+                pass
+            del self._net_log[:-30]
+
+        def _on_request_failed(req):
+            try:
+                self._net_log.append(f"FAIL {req.url} {req.failure}")
+            except Exception:
+                pass
+            del self._net_log[:-30]
+
         self._page.on("dialog", _accept_dialog)
+        self._page.on("response", _on_response)
+        self._page.on("requestfailed", _on_request_failed)
 
     async def _shutdown(self):
         for closable in (self._context, self._browser):
@@ -291,42 +351,88 @@ class BrowserEposClient:
         self.form = self._call(self._open_form())
         return self.form
 
+    async def _try_discover(self):
+        """Form at the browser's current page, or None. Sets form/form_url on hit."""
+        try:
+            html = await self._page.content()
+        except Exception:
+            return None
+        url = self._page.url or self.base_url
+        try:
+            form = discover_form(html, url)
+        except EposError:
+            return None
+        if not (form.rc_field or form.captcha_field):
+            return None
+        self.form = form
+        self.form_url = url
+        return form
+
     async def _open_form(self):
+        from urllib.parse import urlparse
+
         timeout_ms = int(self.timeout * 1000)
-        last_status = None
-        last_url = ""
+        attempts: list[str] = []
+        parsed = urlparse(self.base_url)
+        home = f"{parsed.scheme}://{parsed.netloc}/" if parsed.netloc else None
+
+        # Homepage first: like a real browsing session. A fresh browser
+        # profile going straight to the form URL got 404/errors where the
+        # user's warmed-up browser (homepage cookies already set) works.
+        # JS on the homepage may set the session/anti-bot cookies.
+        if home:
+            try:
+                await self._page.goto(home, wait_until="commit", timeout=timeout_ms)
+                try:
+                    await self._page.wait_for_load_state(
+                        "domcontentloaded", timeout=min(timeout_ms, 10000))
+                except Exception:
+                    pass
+                await self._page.wait_for_timeout(1000)
+            except Exception as exc:  # noqa: BLE001 - homepage is best-effort
+                attempts.append(f"homepage -> {exc.__class__.__name__}: {str(exc)[:140]}")
+
         for candidate in candidate_urls(self.base_url):
-            resp = None
+            goto_kwargs = {"wait_until": "commit", "timeout": timeout_ms}
+            if home:
+                goto_kwargs["referer"] = home
             try:
-                resp = await self._page.goto(
-                    candidate, wait_until="domcontentloaded", timeout=timeout_ms)
-            except Exception:
-                # Navigation timeout / error page: record and try next variant.
-                last_status = getattr(resp, "status", None)
+                resp = await self._page.goto(candidate, **goto_kwargs)
+            except Exception as exc:  # noqa: BLE001
+                # The browser may still have landed on the form (redirects
+                # can abort goto with ERR_ABORTED) — salvage-check the page.
+                try:
+                    await self._page.wait_for_timeout(600)
+                except Exception:
+                    pass
+                form = await self._try_discover()
+                if form is not None:
+                    attempts.append(f"{candidate} -> goto raised ({exc.__class__.__name__}) "
+                                    "but form was on the landed page")
+                    return form
+                attempts.append(f"{candidate} -> {exc.__class__.__name__}: {str(exc)[:180]}")
                 continue
-            last_url = self._page.url or candidate
-            last_status = resp.status if resp is not None else None
-            if last_status is not None and last_status >= 400:
-                continue
+            status = resp.status if resp is not None else None
+            url = self._page.url or candidate
             try:
-                await self._page.wait_for_timeout(400)
+                await self._page.wait_for_load_state(
+                    "domcontentloaded", timeout=min(timeout_ms, 10000))
             except Exception:
                 pass
-            html = await self._page.content()
-            try:
-                form = discover_form(html, last_url)
-            except EposError:
+            if status is not None and status >= 400:
+                attempts.append(f"{candidate} -> HTTP {status} (landed {url})")
                 continue
-            if not (form.rc_field or form.captcha_field):
-                continue
-            self.form = form
-            self.form_url = last_url
-            return form
+            form = await self._try_discover()
+            if form is not None:
+                return form
+            attempts.append(f"{candidate} -> HTTP {status} but no form found (landed {url})")
+
+        net_tail = "; ".join(self._net_log[-6:])
         raise EposError(
-            f"The real Chromium browser also could not open the Beneficiary "
-            f"Details form (last URL {last_url or self.base_url}, HTTP "
-            f"{last_status}). Test {self.base_url} in your own browser — if it "
-            f"opens there, send the site-health Copy-report text. {INSTALL_HINT}"
+            "The real Chromium browser could not open the Beneficiary Details "
+            f"form. Attempts: {' | '.join(attempts[-8:]) or 'none recorded'}"
+            + (f" | Browser net log: {net_tail}" if net_tail else "")
+            + f". Test {self.base_url} in your own browser. {INSTALL_HINT}"
         )
 
     async def _captcha_locator(self):
