@@ -38,6 +38,7 @@ import os
 import re
 import socket
 import threading
+import uuid
 
 from .client import (
     USER_AGENT,
@@ -263,38 +264,39 @@ def _sdms_endpoint(url: str) -> str:
     return ""
 
 
-def _direct_payloads(rc_number: str, month: str | None,
-                     year: str | None, fps_id: str = "") -> list[dict]:
-    """JSON payload variants for the sdms submit endpoint.
+def _direct_payload(rc_number: str, month: str, year: str,
+                    captcha: str, salt: str) -> dict:
+    """Exact Beneficiary JSON shape captured from portal JS (PC):
+    {"month":"12","year":"2026","src_no":"011000250089",
+     "captcha":"ae05T0","salt":"<uuid>"} - RC key is src_no."""
+    payload = {"month": month, "year": year, "src_no": rc_number,
+               "captcha": captcha}
+    if salt:
+        payload["salt"] = salt
+    return payload
 
-    PC-proven: the DTO requires literal ``captcha`` and numeric
-    ``month``/``year`` (400 "captcha is required" / 500 "Invalid
-    month parameter" otherwise). Only the RC key spelling is still
-    unconfirmed, so the plausible variants are tried in order.
-    """
-    my: dict[str, str] = {}
-    if month:
-        my["month"] = month
-    if year:
-        my["year"] = year
-    payloads = [
-        {"rc_no": rc_number, "captcha": "123456", **my},
-        {"rcNo": rc_number, "captcha": "123456", **my},
-        {"rcno": rc_number, "captcha": "123456", **my},
-        {"rc": rc_number, "captcha": "123456", **my},
-        {"rcNumber": rc_number, "captcha": "123456", **my},
-        {"rationCardNo": rc_number, "captcha": "123456", **my},
-        {"cardNo": rc_number, "captcha": "123456", **my},
-    ]
-    if str(rc_number).isdigit():
-        # DTO may bind RC as a number (leading zero dropped).
-        payloads.insert(2, {"rcNo": int(rc_number), "captcha": "123456", **my})
-    if fps_id:
-        payloads.append({"rc_no": rc_number, "captcha": "123456",
-                         "fpsId": fps_id, **my})
-        payloads.append({"rcNo": rc_number, "captcha": "123456",
-                         "fpsId": fps_id, **my})
-    return payloads
+
+_UUID_RE = re.compile(
+    r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-"
+    r"[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
+
+
+def _hunt_salt(html: str) -> str:
+    """UUID salt embedded near 'salt' in page scripts/inputs, if any."""
+    text = html or ""
+    for m in re.finditer(r"(?i)salt", text):
+        um = _UUID_RE.search(text[m.start(): m.start() + 160])
+        if um:
+            return um.group(0)
+    m = re.search(r"name=[\"']salt[\"'][^>]*value=[\"']([^\"']+)[\"']",
+                  text, re.I)
+    if m:
+        return m.group(1)
+    m = re.search(r"value=[\"']([^\"']+)[\"'][^>]*name=[\"']salt[\"']",
+                  text, re.I)
+    if m:
+        return m.group(1)
+    return ""
 
 
 def _html_fragments(text: str) -> list[str]:
@@ -1354,95 +1356,65 @@ class BrowserEposClient:
         except Exception:
             pass
 
-    async def _submit_direct(self, page, form, rc_number: str):
-        """POST the Beneficiary form without page JS, fresh session.
+    async def _submit_direct(self, page, form, rc_number: str,
+                             captcha_text: str):
+        """POST the exact Beneficiary JSON the page JS sends, fresh session.
 
-        PC evidence: /SRC_Trans_Int is GET-only (405 on POST) and
-        /Epos_Spring/sdms/SRC_Trans_Int is a Spring JSON endpoint
-        (500 on form-urlencoded). So: clear cookies (fresh session,
-        no stored captcha), then POST JSON payload variants to the
-        sdms endpoint; JSON/form posts to the form action remain as
-        fallbacks for other deployments. HTTP errors are attempt
-        failures (fall through to OCR), never "not found" verdicts.
+        Captured shape (PC 19:28): {"month":"12","year":"2026",
+        "src_no":"<RC>","captcha":"<text>","salt":"<uuid>"} to
+        /Epos_Spring/sdms/SRC_Trans_Int. Salt tries: hunted from the
+        page (if embedded), a generated UUID, then omitted. Cookies
+        are cleared first so this session never fetched a captcha
+        image (the user's everyday-browser state).
 
         Returns (status, ParsedResult) like _submit.
         """
-        data: dict = {}
-        try:
-            entries = await page.evaluate(
-                """(rcField) => {
-                  const field = rcField ? (document.querySelector('[name="' + rcField + '"]')
-                    || document.getElementById(rcField)) : null;
-                  const f = field ? field.closest('form') : document.querySelector('form');
-                  if (!f) return [];
-                  return [...new FormData(f).entries()];
-                }""", form.rc_field or "")
-            data = dict(entries or [])
-        except Exception:
-            data = dict(form.fields or {})
-        data.update(form.extra_fields or {})
-        if form.rc_field:
-            data[form.rc_field] = rc_number
-        if form.captcha_field:
-            data[form.captcha_field] = "123456"
-        if form.submit_field:
-            data[form.submit_field] = form.submit_value
         month, year = await _page_month_year(page)
-        fps_id = await _page_fps_id(page)
-        payloads = _direct_payloads(rc_number, month, year, fps_id)
+        hunted = ""
+        try:
+            hunted = _hunt_salt(await page.content())
+        except Exception:
+            pass
         print(f"[browser] directpost: month={month} year={year} "
-              f"form_fields={sorted(data)[:14]}", flush=True)
+              f"hunted_salt={hunted or '(none)'}", flush=True)
         try:
             await self._context.clear_cookies()
             print("[browser] directpost: cookies cleared (fresh session)",
                   flush=True)
         except Exception:
             pass
-        sdms = _sdms_endpoint(form.action_url or page.url)
-        attempts: list[tuple[str, str, dict]] = []
-        for payload in payloads:
-            attempts.append((sdms, "json", payload))
-        if form.action_url and form.action_url != sdms:
-            attempts.append((form.action_url, "json", payloads[0]))
-            attempts.append((form.action_url, "form", dict(data)))
+        url = _sdms_endpoint(form.action_url or page.url)
+        salts: list[str] = []
+        if hunted:
+            salts.append(hunted)
+        salts.append(str(uuid.uuid4()))
+        salts.append("")
         saw_captcha_error = saw_notfound200 = saw_http_error = False
         last_parsed = None
-        seen: set[tuple[str, str, str]] = set()
-        for url, kind, payload in attempts:
-            if not url:
+        seen_salts: set[str] = set()
+        for salt in salts:
+            if salt in seen_salts:
                 continue
-            key = (url, kind, json.dumps(payload, sort_keys=True, default=str))
-            if key in seen:
-                continue
-            seen.add(key)
-            if kind == "json":
-                print(f"[browser] directpost try: {url} payload={payload}",
-                      flush=True)
+            seen_salts.add(salt)
+            payload = _direct_payload(rc_number, month, year,
+                                      captcha_text, salt)
+            print(f"[browser] directpost try: {url} payload={payload}",
+                  flush=True)
             try:
-                if kind == "json":
-                    resp = await self._context.request.post(
-                        url, data=json.dumps(payload),
-                        headers={"Content-Type": "application/json",
-                                 "X-Requested-With": "XMLHttpRequest",
-                                 "Referer": page.url},
-                        timeout=15000)
-                elif (form.method or "POST").upper() == "GET":
-                    resp = await self._context.request.get(
-                        url, params=payload,
-                        headers={"Referer": page.url}, timeout=15000)
-                else:
-                    resp = await self._context.request.post(
-                        url, form=payload,
-                        headers={"Referer": page.url}, timeout=15000)
+                resp = await self._context.request.post(
+                    url, data=json.dumps(payload),
+                    headers={"Content-Type": "application/json",
+                             "X-Requested-With": "XMLHttpRequest",
+                             "Referer": page.url},
+                    timeout=15000)
                 text = await resp.text()
                 status_code = resp.status
             except Exception as exc:
-                print(f"[browser] directpost ERROR {url} ({kind}): {exc}",
-                      flush=True)
+                print(f"[browser] directpost ERROR {url}: {exc}", flush=True)
                 saw_http_error = True
                 continue
             parsed, outcome = _parse_direct_response(text, rc_number)
-            print(f"[browser] directpost outcome: url={url} kind={kind} "
+            print(f"[browser] directpost outcome: url={url} "
                   f"status={status_code} outcome={outcome} "
                   f"found={parsed.found} captcha_error={parsed.captcha_error}",
                   flush=True)
@@ -1468,7 +1440,7 @@ class BrowserEposClient:
                   flush=True)
             last_parsed = parsed
             if saw_captcha_error:
-                break  # definitive: same code against other variants too
+                break  # definitive: same code against other salts too
         # Refresh the on-page form so a following OCR attempt
         # screenshots an image matching the current session.
         try:
@@ -1549,7 +1521,7 @@ class BrowserEposClient:
             # before any POST (PC evidence: input retained, no
             # navigation, no verify XHR). Serialize the live form and
             # POST it from the browser context (same cookies/session).
-            return await self._submit_direct(page, form, rc_number)
+            return await self._submit_direct(page, form, rc_number, captcha_text)
         if form.rc_field:
             await (await self._field_locator(form.rc_field)).fill(rc_number)
         if form.captcha_field:
