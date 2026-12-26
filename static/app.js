@@ -2,7 +2,7 @@
 const $ = (id) => document.getElementById(id);
 const els = {
   numbers: $("numbers"), file: $("fileInput"), count: $("countLabel"),
-  start: $("startBtn"), demo: $("demoBtn"), exportBtn: $("exportBtn"), exportXlsxBtn: $("exportXlsxBtn"),
+  start: $("startBtn"), exportBtn: $("exportBtn"), exportXlsxBtn: $("exportXlsxBtn"),
   batchWrap: $("batchProgressWrap"), batchBar: $("batchBar"), batchStatus: $("batchStatus"),
   inputCard: $("inputCard"),
   error: $("errorBox"), captchaCard: $("captchaCard"), captchaImg: $("captchaImg"),
@@ -11,20 +11,11 @@ const els = {
   attemptsLabel: $("attemptsLabel"), progressBar: $("progressBar"), captchaMsg: $("captchaMsg"),
   resultsCard: $("resultsCard"), results: $("results"), stats: $("stats"),
   autoTextRow: $("autoTextRow"), autoCaptcha: $("autoCaptcha"), ocrState: $("ocrState"),
+  modeHint: $("modeHint"),
 };
 let jobId = null;
 let results = [];
 let pollTimer = null;
-// First 30 numbers of the Yarigund list — same as sample_data/demo_30_numbers.txt
-const DEMO_30 = [
-  "011000250075", "011000250076", "011000250077", "011000250079", "011000250080",
-  "011000250081", "011000250085", "011000250086", "011000250087", "011000250088",
-  "011000250089", "011000250090", "011000250091", "011000250127", "011000250271",
-  "011000250275", "011000250279", "011000250280", "011000239123", "011000245687",
-  "011000246323", "011000247016", "011000250093", "011000250094", "011000250095",
-  "011000250096", "011000250097", "011000250098", "011000250099", "011000250100",
-];
-
 const VERDICT_ORDER = ["SUCCESS", "PARTIAL", "NOT_DONE", "NO_TRANSACTION", "FAILED", "MANUAL_CHECK", "NOT_FOUND"];
 const VERDICT_LABELS = {
   SUCCESS: "Biometric Success", PARTIAL: "Partial", NOT_DONE: "Not Done", NO_TRANSACTION: "No Transaction",
@@ -56,28 +47,21 @@ els.inputCard.addEventListener("drop", (e) => {
   const f = e.dataTransfer.files && e.dataTransfer.files[0];
   if (f) uploadWholeFile(f);
 });
-$("sampleBtn").addEventListener("click", () => {
-  // One-number test first (screenshot card) in Manual mode — safest way
-  // to verify portal + captcha flow before a whole-file run.
-  els.numbers.value = "011000250386";
-  refreshCount();
-  const manual = document.querySelector('input[name="mode"][value="manual"]');
-  if (manual) { manual.checked = true; manual.dispatchEvent(new Event("change", { bubbles: true })); }
-  els.count.textContent = "1 test number loaded — press Start Cross-Check";
-});
-$("demo30Btn").addEventListener("click", () => {
-  els.numbers.value = DEMO_30.join("\n");
-  refreshCount();
-  els.count.textContent =
-    "30 demo numbers loaded — press Start Cross-Check (Auto Text checks all 30 automatically; Manual asks captcha per card)";
-});
-
+const MODE_HINTS = {
+  manual: "Manual: each card opens the portal captcha here — type it and submit. Best for one or a few cards.",
+  random: "Auto: the whole list is checked in the background against the live portal. Failed cards are marked Check Manually and the batch continues.",
+  ocr: "Auto OCR: captcha images are read automatically for every card in the background.",
+  text: "Auto text: submits the fixed captcha text below for every card (1234 = random 6-digit per card).",
+};
+function syncModeUI() {
+  const mode = document.querySelector('input[name="mode"]:checked').value;
+  els.autoTextRow.hidden = !(mode === "text");
+  if (els.modeHint) els.modeHint.textContent = MODE_HINTS[mode] || "";
+}
 document.querySelectorAll('input[name="mode"]').forEach((r) =>
-  r.addEventListener("change", () => {
-    const mode = document.querySelector('input[name="mode"]:checked').value;
-    els.autoTextRow.hidden = !(mode === "text");
-  })
+  r.addEventListener("change", syncModeUI)
 );
+syncModeUI();
 function renderNetBanner(h) {
   const banner = document.getElementById("netBanner");
   if (!banner) return;
@@ -85,9 +69,9 @@ function renderNetBanner(h) {
     banner.hidden = false;
     banner.className = "netbanner";
     banner.innerHTML =
-      "<strong>⚠ NIC site did not answer this machine right now</strong> " +
+      "<strong>NIC site did not answer this machine right now</strong> " +
       `(probe: ${escapeHtml(h.epos_probe || "failed")}). ${escapeHtml(h.epos_hint || "")} ` +
-      '<button type="button" class="ghost sitehealth-trigger" style="padding:4px 10px">🏥 Check site health</button>';
+      '<button type="button" class="ghost sitehealth-trigger" style="padding:4px 10px">Check site health</button>';
     const btn = banner.querySelector(".sitehealth-trigger");
     if (btn) btn.addEventListener("click", runSiteHealth);
   } else if (h.epos_reachable === true) {
@@ -164,8 +148,8 @@ function showError(msg) {
   els.error.textContent = msg; els.error.hidden = false;
 }
 function setBusy(busy) {
-  els.start.disabled = busy; els.demo.disabled = busy;
-  els.start.textContent = busy ? "Checking…" : "Start Cross-Check";
+  els.start.disabled = busy;
+  els.start.textContent = busy ? "Checking…" : "Start check";
 }
 
 async function postJson(url, body) {
@@ -202,22 +186,23 @@ function resultCard(r) {
       <td>${escapeHtml(c.name)}${c.expected_by_rule ? "" : ' <span class="muted">(extra)</span>'}</td>
       <td class="num">${c.entitled ?? "-"}</td><td class="num">${c.availed ?? 0}</td>
       <td>${statusCell(c)}</td></tr>`).join("");
-  return `<div class="result">
+  return `<article class="result ${v}">
     <div class="head">
-      <span class="rc">${escapeHtml(r.rc_number || "")}</span>
-      ${r.source === "demo" ? '<span class="demo-tag">DEMO</span>' : ""}
-      <span class="meta">${escapeHtml(meta)} · ${r.member_count || 0} member(s)</span>
+      <div class="head-main">
+        <span class="rc">${escapeHtml(r.rc_number || "")}</span>
+        <span class="meta">${escapeHtml(meta)} · ${r.member_count || 0} member(s)</span>
+      </div>
       <span class="badge ${v}">${escapeHtml(VERDICT_LABELS[v] || r.verdict_label || v)}</span>
     </div>
     <div class="body">
       <p class="summary"><strong>${escapeHtml(r.summary || "")}</strong></p>
       <p class="authline"><span class="${authCls}">●</span> ${escapeHtml(r.auth_detail || "")}</p>
       ${columnLine(r)}
-      ${commRows ? `<table class="commodities"><tr><th>Commodity</th><th class="num">Entitled (kg)</th><th class="num">Availed (kg)</th><th>Status</th></tr>${commRows}</table>` : ""}
+      ${commRows ? `<div class="tablewrap"><table class="commodities"><tr><th>Commodity</th><th class="num">Entitled (kg)</th><th class="num">Availed (kg)</th><th>Status</th></tr>${commRows}</table></div>` : ""}
       <details><summary>Member &amp; rule details (${escapeHtml(r.household_rule || "")})</summary>
         ${memberList ? `<ol class="members">${memberList}</ol>` : '<p class="hint">No member rows returned.</p>'}
       </details>
-    </div></div>`;
+    </div></article>`;
 }
 
 function columnLine(r) {
@@ -291,7 +276,7 @@ function updateBatch(doneCount, total, status, currentRc) {
     extra = " Opening the portal for the first card in the background browser — this can take up to a minute, please wait…";
   els.batchStatus.textContent =
     `Checking ${doneCount} of ${total} card(s)… (${status}).${extra} ` +
-    "Results appear below as they complete. You can leave this tab open; download the result file when finished.";
+    "Results appear as they complete. You can leave this tab open; export the finished list from the controls panel.";
 }
 function startPolling() {
   stopPolling();
@@ -306,7 +291,7 @@ function startPolling() {
       renderResults();
       if (data.status === "done") {
         stopPolling(); setBusy(false);
-        els.batchStatus.textContent = `Done — checked ${data.done_count} of ${data.total} card(s). Download your result file (CSV/Excel) above.`;
+        els.batchStatus.textContent = `Done — checked ${data.done_count} of ${data.total} card(s). Export the finished list from the controls panel.`;
         finishRun(results);
         els.batchWrap.hidden = false;
       } else if (data.status === "error") {
@@ -360,11 +345,11 @@ async function uploadWholeFile(file) {
   }
 }
 
-async function startRun(modeOverride) {
+async function startRun() {
   showError("");
-  const mode = modeOverride || document.querySelector('input[name="mode"]:checked').value;
+  const mode = document.querySelector('input[name="mode"]:checked').value;
   const numbers = extractNumbers(els.numbers.value);
-  if (mode !== "demo" && !numbers.length) {
+  if (!numbers.length) {
     showError("Paste or upload at least one ration card number first.");
     return;
   }
@@ -395,7 +380,6 @@ async function startRun(modeOverride) {
   } finally { if (!pollTimer) setBusy(false); }
 }
 els.start.addEventListener("click", () => startRun());
-els.demo.addEventListener("click", () => startRun("demo"));
 
 async function submitCaptcha() {
   const text = els.captchaInput.value.trim();

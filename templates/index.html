@@ -3,130 +3,172 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>Ration Card Biometric Cross-Check — J&K ePOS</title>
+<title>ePOS Cross-Check — FPS Biometric Verification</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23065f46'/%3E%3Cpath d='M8 17.5l5.5 5.5L24 11' stroke='white' stroke-width='3.4' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E" />
 <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}" />
 </head>
 <body>
-<header class="topbar">
-  <div class="wrap">
-    <h1>Ration Card Biometric Cross-Check</h1>
-    <p>J&amp;K ePOS <code>SRC_Trans_Int</code> &middot; checks biometric success + Atta / PMF Rice / FRice lifted against entitlement</p>
-  </div>
-</header>
+<div class="page">
 
-<main class="wrap">
-  <!-- ======================= INPUT ======================= -->
-  <section class="card" id="inputCard">
-    <div id="netBanner" class="netbanner" hidden></div>
-    <div id="healthPanel" class="healthpanel" hidden>
-      <div class="row" style="justify-content:space-between;margin-top:0">
-        <h3 style="margin:0">🏥 NIC Site Health</h3>
-        <button type="button" class="ghost" id="copyHealthBtn" hidden>Copy report</button>
+  <header class="app-header">
+    <div class="header-inner">
+      <a class="brand" href="#top" aria-label="ePOS Cross-Check home">
+        <span class="logo" aria-hidden="true">
+          <svg viewBox="0 0 32 32" width="22" height="22"><path d="M7 17.5l5.5 5.5L25 10.5" stroke="#fff" stroke-width="3.4" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </span>
+        <span class="brand-text">
+          <strong>ePOS Cross-Check</strong>
+          <small>FPS biometric verification &middot; J&amp;K ePOS</small>
+        </span>
+      </a>
+      <nav class="header-nav" aria-label="Sections">
+        <a href="#inputCard">New check</a>
+        <a href="#resultsCol">Results</a>
+        <a href="#rulesCard">Rules</a>
+      </nav>
+      <div class="header-actions">
+        <span class="build-pill" title="Running build">Build {{ app_build }}</span>
+        <a class="btn btn-ghost btn-light" href="/api/download.zip" title="Download the app and run it on your PC">Download app</a>
       </div>
-      <p id="healthVerdict" style="margin:8px 0 4px"></p>
-      <ol id="healthSteps"></ol>
-      <p id="healthGuidance" class="hint" style="margin:6px 0 0"></p>
     </div>
-    <h2>1. Ration card numbers</h2>
-    <p class="hint">Paste numbers (one per line or comma separated), <strong>or upload a whole file</strong> —
-       a PDF index like <code>INDEX YARIGUND.pdf</code>, a <code>.txt</code> or a <code>.csv</code> list.
-       The software extracts only the ration card numbers from your file itself (you can also drag &amp; drop the file onto this box).
-       Leading zero matters — e.g. <code>011000250386</code>.</p>
-    <textarea id="numbers" rows="5" placeholder="011000250386&#10;011000250092&#10;..."></textarea>
-    <div class="row">
-      <label class="filebtn">⬆ Upload whole file (PDF / TXT / CSV)
-        <input type="file" id="fileInput" accept=".pdf,.txt,.csv,application/pdf,text/plain" hidden />
-      </label>
-      <button type="button" class="ghost" id="sampleBtn">Load 1 test number (screenshot card)</button>
-      <button type="button" class="ghost" id="demo30Btn">Load demo 30 numbers</button>
-      <span id="countLabel" class="hint"></span>
-    </div>
+  </header>
 
-    <h2>2. Captcha mode</h2>
-    <div class="modes">
-      <label><input type="radio" name="mode" value="manual" checked />
-        <span><strong>Manual captcha (recommended)</strong><small>Portal image is shown; you type it. Always works.</small></span></label>
-      <label><input type="radio" name="mode" value="random" />
-        <span><strong>Auto (recommended for whole file)</strong><small>First posts the form directly, bypassing the page's captcha script, then OCR. Whole list runs by itself in the background; any failed card is skipped as Check Manually.</small></span></label>
-      <label><input type="radio" name="mode" value="text" />
-        <span><strong>Auto text</strong><small>Submit the fixed text below as captcha (blank/1234 = random 6-digit per card).</small></span></label>
-      <label><input type="radio" name="mode" value="ocr" />
-        <span><strong>Auto OCR</strong><small>Read captcha image automatically (<span id="ocrState">checking…</span>).</small></span></label>
-      <label><input type="radio" name="mode" value="demo" />
-        <span><strong>Demo — no internet</strong><small>Screenshot example (011000250386) + sample cases.</small></span></label>
-    </div>
-    <div class="row" id="autoTextRow" hidden>
-      <label for="autoCaptcha">Fixed captcha text (Auto text mode only; leave 1234 for random 6-digit):</label>
-      <input id="autoCaptcha" value="1234" size="10" />
-    </div>
-    <p class="hint" id="modeHint">Manual mode: numbers are checked one by one. For each number the portal captcha image appears below — type it, press Submit Captcha.</p>
+  <main class="layout" id="top">
 
-    <div class="row">
-      <button type="button" class="primary" id="startBtn">Start Cross-Check</button>
-      <button type="button" class="ghost" id="demoBtn">▶ Preview Demo Results</button>
-      <button type="button" class="ghost" id="exportBtn" disabled>⬇ Result CSV</button>
-      <button type="button" class="ghost" id="exportXlsxBtn" disabled>⬇ Result Excel</button>
-      <button type="button" class="ghost" id="siteHealthBtn">🏥 Check NIC Site Health</button>
-      <a class="filebtn" href="/api/download.zip" title="Download the full app and run it on your PC with run.bat">⬇ Download App (run on your PC)</a>
-    </div>
-    <p id="errorBox" class="error" hidden></p>
-    <p class="hint">Note: NIC blocks scripted HTTP requests to this portal (HTTP 404) even though the same page works in a browser. If that happens, checking automatically switches to a real Chromium browser running in the background (no window pops up). Press 🏥 Check NIC Site Health to see the step-by-step proof.</p>
-    <p class="hint">Build: {{ app_build }} — after updating with git pull, restart the app (Ctrl+C, then ./run.sh) and confirm this build changed, otherwise the old code is still serving.</p>
-  </section>
-
-  <!-- ======================= CAPTCHA ======================= -->
-  <section class="card" id="captchaCard" hidden>
-    <h2>Captcha for RC <span id="currentRc" class="rcbig"></span></h2>
-    <p class="hint"><span id="progressLabel"></span> &middot; <span id="attemptsLabel"></span></p>
-    <div class="progress"><div id="progressBar"></div></div>
-    <div class="captchaRow">
-      <img id="captchaImg" alt="Captcha image from ePOS portal" />
-      <div>
-        <label for="captchaInput">Type the captcha exactly as shown:</label>
-        <input id="captchaInput" autocomplete="off" placeholder="Enter Captcha" />
-        <div class="row">
-          <button type="button" class="primary" id="captchaBtn">Submit Captcha</button>
-          <button type="button" class="ghost" id="refreshBtn">New image</button>
-          <button type="button" class="ghost danger" id="skipBtn">Skip this RC</button>
+    <!-- ======================= CONTROLS ======================= -->
+    <div class="col col-controls">
+      <section class="card" id="inputCard">
+        <div id="netBanner" class="netbanner" hidden></div>
+        <div id="healthPanel" class="healthpanel" hidden>
+          <div class="row row-tight">
+            <h3>NIC site health</h3>
+            <button type="button" class="btn btn-ghost btn-sm" id="copyHealthBtn" hidden>Copy report</button>
+          </div>
+          <p id="healthVerdict" class="health-verdict"></p>
+          <ol id="healthSteps"></ol>
+          <p id="healthGuidance" class="hint"></p>
         </div>
-        <p id="captchaMsg" class="hint warn"></p>
-      </div>
+
+        <div class="card-head">
+          <span class="step-num">1</span>
+          <div>
+            <h2>Ration card numbers</h2>
+            <p class="hint">Paste numbers (one per line or comma separated), or upload a file — PDF index, TXT or CSV. Numbers are extracted automatically; drag &amp; drop works too. Keep the leading zero.</p>
+          </div>
+        </div>
+        <textarea id="numbers" rows="6" placeholder="011000250386&#10;011000250092&#10;011000250114&#10;..."></textarea>
+        <div class="row">
+          <label class="btn btn-outline filebtn">Upload file (PDF / TXT / CSV)
+            <input type="file" id="fileInput" accept=".pdf,.txt,.csv,application/pdf,text/plain" hidden />
+          </label>
+          <span id="countLabel" class="hint count-label"></span>
+        </div>
+
+        <div class="card-head">
+          <span class="step-num">2</span>
+          <div>
+            <h2>Checking mode</h2>
+            <p class="hint">Auto modes run the whole list in the background; any failed card is marked <strong>Check Manually</strong> and the batch continues.</p>
+          </div>
+        </div>
+        <div class="modes">
+          <label><input type="radio" name="mode" value="random" checked />
+            <span><strong>Auto</strong><small>Whole file, background browser + direct post.</small></span></label>
+          <label><input type="radio" name="mode" value="manual" />
+            <span><strong>Manual captcha</strong><small>You type each portal captcha.</small></span></label>
+          <label><input type="radio" name="mode" value="ocr" />
+            <span><strong>Auto OCR</strong><small>Captcha read automatically (<span id="ocrState">checking…</span>).</small></span></label>
+          <label><input type="radio" name="mode" value="text" />
+            <span><strong>Auto text</strong><small>Fixed captcha text for every card.</small></span></label>
+        </div>
+        <div class="row" id="autoTextRow" hidden>
+          <label for="autoCaptcha">Fixed captcha text (leave 1234 for random 6-digit):</label>
+          <input id="autoCaptcha" value="1234" size="10" />
+        </div>
+        <p class="hint mode-hint" id="modeHint"></p>
+
+        <button type="button" class="btn btn-primary btn-block" id="startBtn">Start check</button>
+        <div class="actions-grid">
+          <button type="button" class="btn btn-outline" id="exportBtn" disabled>Export CSV</button>
+          <button type="button" class="btn btn-outline" id="exportXlsxBtn" disabled>Export Excel</button>
+          <button type="button" class="btn btn-outline" id="siteHealthBtn">Check NIC site health</button>
+          <a class="btn btn-outline" href="/api/download.zip" title="Download the full app and run it on your PC with run.bat">Download app (PC)</a>
+        </div>
+        <p id="errorBox" class="error" hidden></p>
+        <p class="hint fine-print">Checking runs through a real Chromium browser in the background. If the portal is unreachable from this machine, use <strong>Check NIC site health</strong> for the step-by-step diagnosis.</p>
+      </section>
+
+      <section class="card" id="captchaCard" hidden>
+        <div class="card-head">
+          <span class="step-num">!</span>
+          <div>
+            <h2>Captcha verification</h2>
+            <p class="hint"><span id="progressLabel"></span> &middot; <span id="attemptsLabel"></span></p>
+          </div>
+        </div>
+        <div class="progress"><div id="progressBar"></div></div>
+        <p class="captcha-for">RC <span id="currentRc" class="rcbig"></span></p>
+        <div class="captchaRow">
+          <img id="captchaImg" alt="Captcha image from ePOS portal" />
+          <div class="captcha-entry">
+            <label for="captchaInput">Type the captcha exactly as shown</label>
+            <input id="captchaInput" autocomplete="off" placeholder="Enter captcha" />
+            <div class="row">
+              <button type="button" class="btn btn-primary" id="captchaBtn">Submit captcha</button>
+              <button type="button" class="btn btn-outline" id="refreshBtn">New image</button>
+              <button type="button" class="btn btn-outline btn-danger" id="skipBtn">Skip this RC</button>
+            </div>
+            <p id="captchaMsg" class="hint warn"></p>
+          </div>
+        </div>
+      </section>
     </div>
-  </section>
 
-  <!-- ======================= RESULTS ======================= -->
-  <section class="card" id="resultsCard" hidden>
-    <h2>3. Cross-check results</h2>
-    <div id="batchProgressWrap" hidden>
-      <p class="hint" id="batchStatus"></p>
-      <div class="progress"><div id="batchBar"></div></div>
+    <!-- ======================= RESULTS ======================= -->
+    <div class="col col-results" id="resultsCol">
+      <section class="card" id="resultsCard" hidden>
+        <div class="card-head card-head-flush">
+          <span class="step-num">3</span>
+          <div>
+            <h2>Results</h2>
+            <p class="hint">Export the finished list from the controls panel.</p>
+          </div>
+        </div>
+        <div id="batchProgressWrap" hidden>
+          <p class="hint" id="batchStatus"></p>
+          <div class="progress"><div id="batchBar"></div></div>
+        </div>
+        <div class="stats" id="stats"></div>
+        <div id="results"></div>
+      </section>
+
+      <section class="card welcome-card">
+        <h2>How it works</h2>
+        <ol class="steps">
+          <li><strong>Add card numbers</strong><span>Paste them, or upload the PDF/TXT/CSV list — numbers are extracted for you.</span></li>
+          <li><strong>Run the check</strong><span>Auto mode verifies every card against the live J&K ePOS portal in the background.</span></li>
+          <li><strong>Review &amp; export</strong><span>Each card shows biometric status and commodity-wise lifting. Download CSV/Excel when done.</span></li>
+        </ol>
+      </section>
+
+      <section class="card ruled" id="rulesCard">
+        <h2>Checking rules</h2>
+        <ul>
+          <li><strong>AAY scheme, more than 3 members</strong> → 3 columns: <strong>Atta</strong>, <strong>SAAY Rice</strong>, <strong>FRice</strong>. <strong>AAY with 3 or fewer members</strong> → <strong>Atta</strong> and <strong>FRice</strong> only.</li>
+          <li><strong>PHH, fewer than 7 members</strong> → 3 columns: <strong>Atta</strong>, <strong>PMF Rice</strong>, <strong>FRice</strong> — any missing column means <strong>Not Done</strong>.</li>
+          <li><strong>7 or more members</strong> (exactly 7 included) → exactly 2 columns: <strong>Atta</strong> and <strong>FRice</strong>. <strong>NPHH/NPH scheme, any household size</strong> → <strong>Atta</strong> and <strong>FRice</strong> only.</li>
+          <li>Every card compares the portal&rsquo;s <em>Entitlement</em> table with <em>Transaction Details → Avail.Commodity</em> and confirms the <em>Authentications</em> table shows Error Code <code>100 / Success</code>.</li>
+          <li><strong>Biometric Success</strong> = authentication succeeded <em>and</em> every entitled commodity was fully lifted. <strong>Partial</strong> = biometric OK but some commodity is pending/short.</li>
+        </ul>
+      </section>
     </div>
-    <div class="stats" id="stats"></div>
-    <div id="results"></div>
-  </section>
+  </main>
 
-  <section class="card ruled">
-    <h2>How the checking works</h2>
-    <ul>
-      <li><strong>AAY scheme, more than 3 members</strong> → must have 3 columns: <strong>Atta</strong>, <strong>SAAY Rice</strong>, <strong>FRice</strong>. <strong>AAY with 3 or fewer members</strong> → <strong>Atta</strong> and <strong>FRice</strong> only.</li>
-      <li><strong>PHH, fewer than 7 members</strong> → must have 3 columns: <strong>Atta</strong>, <strong>PMF Rice</strong>, <strong>FRice</strong> — if any column is missing the card is <strong>Not Done</strong>.</li>
-      <li><strong>7 or more members</strong> (exactly 7 included) → exactly 2 columns: <strong>Atta</strong> and <strong>FRice</strong> — then it is OK. <strong>NPHH/NPH scheme, any household size</strong> → <strong>Atta</strong> and <strong>FRice</strong> only.</li>
-      <li>For every card the software compares the portal&rsquo;s <em>Entitlement</em> table with
-          <em>Transaction Details → Avail.Commodity</em>, and confirms the <em>Authentications</em> table
-          shows Error Code <code>100 / Success</code>.</li>
-      <li><strong>Biometric Success</strong> = authentication succeeded <em>and</em> every entitled commodity was fully lifted.
-          <strong>Partial</strong> = biometric OK but some commodity is pending/short.</li>
-    </ul>
-  </section>
-</main>
-
-<footer>
-  <div class="wrap">
-    <small>Unofficial helper. Data comes live from epos.jk.gov.in (Food, Civil Supplies &amp; Consumer Affairs Dept., J&amp;K)
-    when run on your own machine. Demo results are sample data only.
-    Designed &amp; Developed for local FPS cross-check use.</small>
-  </div>
-</footer>
+  <footer class="app-footer">
+    <span>Local FPS cross-check tool &middot; live data from epos.jk.gov.in (Food, Civil Supplies &amp; Consumer Affairs Dept., J&amp;K)</span>
+    <span class="footer-build">Build: {{ app_build }}</span>
+  </footer>
+</div>
 <script src="{{ url_for('static', filename='app.js') }}"></script>
 </body>
 </html>

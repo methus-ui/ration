@@ -31,10 +31,13 @@ def test_demo_30_matches_first_30_of_yarigund_list():
     full = parse_rc_numbers(_read("sample_data/yarigund_ration_numbers.txt"))
     assert demo == full[:30]
 
-
-def test_ui_demo30_array_matches_demo_file():
+def test_ui_has_no_demo_controls():
+    """The product UI ships without demo/sample controls (removed by
+    design): no demo buttons, no demo mode radio, no DEMO tag."""
+    html = _read("templates/index.html")
     js = _read("static/app.js")
-    match = re.search(r"const DEMO_30 = \[(.*?)\];", js, re.S)
-    assert match, "DEMO_30 array not found in app.js"
-    assert re.findall(r'"(\d{12})"', match.group(1)) == parse_rc_numbers(
-        _read("sample_data/demo_30_numbers.txt"))
+    for token in ('id="demoBtn"', 'id="sampleBtn"', 'id="demo30Btn"',
+                  'value="demo"', "Preview Demo", "Load demo"):
+        assert token not in html
+    for token in ("demoBtn", "DEMO_30", "demo-tag", "sampleBtn", "demo30Btn"):
+        assert token not in js
