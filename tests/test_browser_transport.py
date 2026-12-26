@@ -9,6 +9,8 @@ from ration_check.browser_client import (
     browser_available,
     find_chromium_executable,
     name_selector,
+    should_retry_headless,
+    summarize_attempts,
     want_headless,
 )
 from ration_check.client import CaptchaChallenge, EposClient, EposError, FormInfo
@@ -432,3 +434,22 @@ def test_doh_helpers(monkeypatch):
     assert bc.find_doh_ip("epos.jk.gov.in") == "203.0.113.5"
     monkeypatch.setattr(bc, "doh_ips", lambda h: ["103.195.217.181"])
     assert bc.find_doh_ip("epos.jk.gov.in") is None
+
+
+def test_headless_is_default_and_retry_helper(monkeypatch):
+    monkeypatch.delenv("EPOS_BROWSER_HEADLESS", raising=False)
+    assert want_headless() is True
+    err = EposError("x TargetClosedError: Page.goto closed y")
+    assert should_retry_headless(err, headless=False) is True
+    assert should_retry_headless(err, headless=True) is False
+    assert should_retry_headless(EposError("HTTP 404"), headless=False) is False
+
+
+def test_summarize_attempts_keeps_early_diagnostics():
+    attempts = ["homepage snapshot: {...}"] + [
+        f"https://epos.jk.gov.in/SRC_Trans_Int -> TargetClosedError: Page.goto: closed"
+    ] * 6 + ["homepage JS click failed -> TargetClosedError"]
+    summary = summarize_attempts(attempts)
+    assert "homepage snapshot" in summary
+    assert "6 candidate URLs -> TargetClosedError" in summary
+    assert summary.count("Page.goto") == 0

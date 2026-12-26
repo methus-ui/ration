@@ -236,7 +236,7 @@ def _probe_hint(exc: Exception | None, detail: str) -> tuple[str, str]:
             "This quick probe uses scripted HTTP, which NIC answers with 404 "
             "on this portal even though a real browser opens the same URL fine. "
             "That is expected — the actual checking automatically switches to a "
-            "real Chromium browser window in that case. Press 🏥 Check NIC Site "
+            "real Chromium browser (background) in that case. Press 🏥 Check NIC Site "
             "Health for the step-by-step proof (look for the 'Real browser' step), "
             "or just load 1 test number and press Start."
         )

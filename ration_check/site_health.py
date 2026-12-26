@@ -264,8 +264,8 @@ def check_site_health(base_url: str | None = None, timeout: float = 10.0,
             verdict, label = "HEALTHY", "Healthy via real browser — ready to check cards"
             guidance = ("Scripted HTTP requests are blocked by NIC (404), but a real "
                         "Chromium window opened the form and captcha fine. The checker "
-                        "will automatically use Chromium for every card (slower, and a "
-                        "browser window will open on this PC). Start with the 1 test "
+                        "will automatically use Chromium for every card (slower; runs in a "
+                        "background Chromium, no window opens). Start with the 1 test "
                         "number, then run the whole-file check.")
         else:
             slow = any(s["ms"] > 5000 for s in steps)

@@ -23,8 +23,8 @@ any thread and block until the browser finishes.
 
 Automation masking: launches with ``--disable-blink-features=
 AutomationControlled`` and removes ``navigator.webdriver`` so the page
-sees an ordinary Chromium. Headed mode is preferred when a display is
-available (``EPOS_BROWSER_HEADLESS=0/1`` overrides).
+sees an ordinary Chromium. Runs headless by default (invisible);
+``EPOS_BROWSER_HEADLESS=0`` shows a window for debugging.
 """
 
 from __future__ import annotations
@@ -186,16 +186,36 @@ def browser_available() -> bool:
 
 
 def want_headless() -> bool:
-    """Headed when a display exists (looks most like the user's real
-    browser), headless otherwise. EPOS_BROWSER_HEADLESS=0/1 overrides."""
+    """Headless by default: invisible, cannot be closed mid-check by
+    the user (headed windows kept getting closed -> TargetClosedError,
+    and flipping tabs annoyed users). EPOS_BROWSER_HEADLESS=0 forces a
+    visible window (debugging); =1 forces headless."""
     env = os.environ.get("EPOS_BROWSER_HEADLESS", "").strip().lower()
     if env in ("0", "false", "no", "off"):
         return False
-    if env in ("1", "true", "yes", "on"):
-        return True
-    if os.name == "nt":
-        return False  # Windows desktop session assumed; harmless if not
-    return not bool(os.environ.get("DISPLAY"))
+    return True
+
+
+def should_retry_headless(exc: Exception, headless: bool) -> bool:
+    """Window closed mid-check while headed -> retry once headless."""
+    return (not headless) and "TargetClosedError" in str(exc)
+
+
+def summarize_attempts(attempts: list[str]) -> str:
+    """Compact attempt log for error messages: collapse repeated
+    TargetClosed candidate lines, keep early homepage diagnostics."""
+    out: list[str] = []
+    closed = 0
+    for line in attempts:
+        if "TargetClosedError" in line and "Page.goto" in line:
+            closed += 1
+            continue
+        out.append(line)
+    if closed:
+        out.append(f"({closed} candidate URLs -> TargetClosedError: browser closed)")
+    if len(out) > 12:
+        out = out[:8] + ["..."] + out[-3:]
+    return " | ".join(out) or "none recorded"
 
 
 def name_selector(field_name: str) -> str:
@@ -411,6 +431,23 @@ class BrowserEposClient:
             self.form = self._call(self._open_form())
             return self.form
         except EposError as first:
+            # Headed window was closed mid-check (users see a flipping
+            # window and close it): relaunch headless and retry once.
+            if should_retry_headless(first, self.headless):
+                try:
+                    self._call(self._shutdown())
+                except Exception:
+                    pass
+                self._started = False
+                self.headless = True
+                try:
+                    self.form = self._call(self._open_form())
+                    return self.form
+                except EposError as second:
+                    raise EposError(
+                        f"First attempt: {first}. Retried headless after the "
+                        f"window closed; also failed: {second}"
+                    ) from second
             # Maybe the user's browser lands on a different server via
             # DNS-over-HTTPS than system DNS does. If DoH answers with a
             # different IP, relaunch Chrome with that IP pinned for the
@@ -581,8 +618,6 @@ class BrowserEposClient:
         # 2) Menus API: structural extraction of every string value.
         try:
             menus = await self._page.evaluate("""async () => {
-              const r = await fetch('/Epos_Spring/demo/get_Public_Menus');
-              const j = await r.json().catch(() => null);
               const strs = []; const objs = [];
               const walk = (o) => {
                 if (Array.isArray(o)) { o.forEach(walk); }
@@ -592,7 +627,9 @@ class BrowserEposClient:
                   Object.values(o).forEach(walk);
                 } else if (typeof o === 'string') { strs.push(o); }
               };
-              walk(j);
+              for (const u of ['/Epos_Spring/demo/get_Public_Menus', '/Epos_Spring/demo/get_Public_Side_Menus']) {
+                try { walk(await (await fetch(u)).json().catch(() => null)); } catch (e) {}
+              }
               return {objs: objs.slice(0, 30),
                       strs: strs.filter(s => /benef|src_|trans_int|\\.jsp/i.test(s)).slice(0, 30)};
             }""")
@@ -746,7 +783,7 @@ class BrowserEposClient:
             if any("TargetClosedError" in a for a in attempts) else "")
         raise EposError(
             "The real Chromium browser could not open the Beneficiary Details "
-            f"form. Attempts: {' | '.join(attempts[-8:]) or 'none recorded'}"
+            f"form. Attempts: {summarize_attempts(attempts)}"
             + (f" | Browser net log: {net_tail}" if net_tail else "")
             + f". Test {self.base_url} in your own browser. {INSTALL_HINT}"
             + closed_note
