@@ -487,9 +487,12 @@ class BrowserEposClient:
 
         The homepage is a React SPA whose menus load asynchronously from
         an API (observed: /Epos_Spring/demo/get_Public_Menus). Searching
-        for link text immediately after DOMContentLoaded misses them, so
-        settle first, then (1) follow matching anchors, (2) read the
-        menus API payload for matching URLs, (3) click matching text.
+        for link text immediately after DOMContentLoaded misses them, so:
+        wait for the text to become visible, snapshot the DOM, follow
+        matching anchors, parse the menus API payload structurally,
+        click matching text, and finally JS-click the deepest element
+        whose own text matches (SPA menu items are often <li>/<div>
+        click handlers, not <a> tags).
         """
         from urllib.parse import urlparse
 
@@ -499,7 +502,8 @@ class BrowserEposClient:
         parsed = urlparse(self.base_url)
         origin = f"{parsed.scheme}://{parsed.netloc}" if parsed.netloc else ""
         home = f"{origin}/" if origin else None
-        keys = ("benef", "src_trans", "trans_int", "src_int", "ration card", "rc detail", "rcdetail")
+        keys = ("benef", "src_trans", "trans_int", "src_int",
+                "ration card", "rc detail", "rcdetail")
         seen: set[str] = set()
 
         async def _follow(url, label):
@@ -508,53 +512,107 @@ class BrowserEposClient:
             seen.add(url)
             return await self._goto_and_discover(url, attempts, label)
 
-        # 1) Anchors rendered in the DOM after the SPA settles.
-        try:
-            links = await self._page.evaluate(
-                "() => [...document.querySelectorAll('a[href]')].map(a => "
-                "(a.href || '') + ' :: ' + (a.innerText || a.textContent || '').trim())")
-        except Exception:
-            links = []
-        for entry in links or []:
-            href, _, text = str(entry).partition(" :: ")
-            href, text = href.strip(), text.strip()
-            if not any(k in f"{href} {text}".lower() for k in keys):
-                continue
-            form = await _follow(href, f"homepage link '{text[:40]}' ({href})")
-            if form is not None:
-                return form
+        def _resolve(raw):
+            raw = str(raw).strip().strip(",;:\"'")
+            if not raw:
+                return ""
+            if raw.startswith("http"):
+                return raw
+            if raw.startswith("/"):
+                return f"{origin}{raw}"
+            return f"{origin}/{raw.lstrip('/')}"
 
-        # 2) Menus API payload (same-origin fetch; cookies included).
-        try:
-            menus = await self._page.evaluate(
-                "async () => { const r = await fetch("
-                "'/Epos_Spring/demo/get_Public_Menus'); "
-                "return (await r.text()).slice(0, 30000); }")
-        except Exception:
-            menus = ""
-        if menus:
-            tokens = re.split(r"[\s\"']+", str(menus))
-            found = [t.strip(",;:") for t in tokens
-                     if t.startswith("http") or (t.startswith("/") and "/" in t[1:])]
-            for raw in found:
-                if not any(k in raw.lower() for k in keys):
-                    continue
-                full = raw if raw.startswith("http") else f"{origin}{raw}"
-                form = await _follow(full, f"menus API url ({full})")
-                if form is not None:
-                    return form
-
-        # 3) Click visible matching text (fresh homepage first).
-        if home:
+        async def _back_home():
+            if not home:
+                return
             try:
                 await self._page.goto(home, wait_until="commit",
                                       timeout=int(self.timeout * 1000))
                 try:
-                    await self._page.wait_for_load_state("networkidle", timeout=10000)
+                    await self._page.wait_for_load_state("networkidle", timeout=8000)
+                except Exception:
+                    pass
+                try:
+                    await self._page.locator("text=/beneficiary/i").first.wait_for(
+                        state="visible", timeout=5000)
                 except Exception:
                     pass
             except Exception:
                 pass
+
+        # Wait until the SPA actually renders its menu text.
+        try:
+            await self._page.locator("text=/beneficiary/i").first.wait_for(
+                state="visible", timeout=8000)
+            attempts.append("homepage menu text 'Beneficiary' became visible")
+        except Exception as exc:  # noqa: BLE001
+            attempts.append(f"homepage menu text wait -> {exc.__class__.__name__}")
+
+        # Snapshot what the automation sees (diagnostics for the report).
+        snap_links: list[tuple[str, str]] = []
+        try:
+            snap = await self._page.evaluate("""() => {
+              const anchors = [...document.querySelectorAll('a[href]')].slice(0, 40)
+                .map(a => [a.getAttribute('href') || '', (a.innerText || '').trim().slice(0, 40)]);
+              const benef = [...document.querySelectorAll('*')]
+                .filter(e => /beneficiary/i.test(e.innerText || '') && (e.innerText || '').trim().length < 80)
+                .slice(0, 8)
+                .map(e => e.tagName + ':' + (e.innerText || '').trim().slice(0, 60));
+              return {title: document.title, url: location.href, anchors: anchors, benef: benef};
+            }""")
+            if isinstance(snap, dict):
+                attempts.append("homepage snapshot: " + str(snap)[:900])
+                for pair in snap.get("anchors") or []:
+                    try:
+                        snap_links.append((str(pair[0]), str(pair[1])))
+                    except Exception:
+                        continue
+        except Exception as exc:  # noqa: BLE001
+            attempts.append(f"homepage snapshot failed -> {exc.__class__.__name__}")
+
+        # 1) Anchors (hrefs may be relative like "SRC_Trans_Int").
+        for href, text in snap_links:
+            if not any(k in f"{href} {text}".lower() for k in keys):
+                continue
+            form = await _follow(_resolve(href), f"homepage link '{text[:40]}' ({href})")
+            if form is not None:
+                return form
+
+        # 2) Menus API: structural extraction of every string value.
+        try:
+            menus = await self._page.evaluate("""async () => {
+              const r = await fetch('/Epos_Spring/demo/get_Public_Menus');
+              const j = await r.json().catch(() => null);
+              const strs = []; const objs = [];
+              const walk = (o) => {
+                if (Array.isArray(o)) { o.forEach(walk); }
+                else if (o && typeof o === 'object') {
+                  const vals = Object.values(o).filter(v => typeof v === 'string');
+                  if (vals.length) objs.push(vals.slice(0, 6));
+                  Object.values(o).forEach(walk);
+                } else if (typeof o === 'string') { strs.push(o); }
+              };
+              walk(j);
+              return {objs: objs.slice(0, 30),
+                      strs: strs.filter(s => /benef|src_|trans_int|\\.jsp/i.test(s)).slice(0, 30)};
+            }""")
+        except Exception:
+            menus = None
+        if isinstance(menus, dict):
+            attempts.append("menus API sample: " + str(menus.get("objs") or [])[:500])
+            for vals in menus.get("objs") or []:
+                for raw in vals:
+                    if any(k in str(raw).lower() for k in keys):
+                        form = await _follow(_resolve(raw), f"menus API value ({raw})")
+                        if form is not None:
+                            return form
+            for raw in menus.get("strs") or []:
+                form = await _follow(_resolve(raw), f"menus API string ({raw})")
+                if form is not None:
+                    return form
+
+        # 3) Click visible matching text (fresh homepage first).
+        await _back_home()
         for sel in (
             'a:has-text("Beneficiary")',
             'button:has-text("Beneficiary")',
@@ -564,7 +622,7 @@ class BrowserEposClient:
         ):
             try:
                 loc = self._page.locator(sel)
-                await loc.first.wait_for(state="visible", timeout=6000)
+                await loc.first.wait_for(state="visible", timeout=3000)
                 await loc.first.click()
             except Exception:  # noqa: BLE001 - not present/visible: next selector
                 continue
@@ -578,6 +636,34 @@ class BrowserEposClient:
                 return form
             attempts.append(
                 f"homepage menu '{sel}' -> clicked, landed {self._page.url} (no form)")
+
+        # 4) JS click on the deepest element whose own text matches.
+        if home and (self._page.url or "").rstrip("/") != home.rstrip("/"):
+            await _back_home()
+        try:
+            clicked = await self._page.evaluate("""() => {
+              const els = [...document.querySelectorAll('*')]
+                .filter(e => /beneficiary/i.test(e.innerText || '') && (e.innerText || '').trim().length < 60);
+              els.sort((a, b) => (a.innerText.trim().length - b.innerText.trim().length));
+              const el = els[0];
+              if (!el) return 'notfound';
+              const target = el.closest('a,button,li,[role="menuitem"]') || el;
+              target.click();
+              return target.tagName + ' :: ' + (target.getAttribute('href') || target.href || '');
+            }""")
+            attempts.append(f"homepage JS click -> {clicked}")
+            if clicked and clicked != "notfound":
+                try:
+                    await self._page.wait_for_timeout(2000)
+                except Exception:
+                    pass
+                form = await self._try_discover()
+                if form is not None:
+                    attempts.append("homepage JS click -> form opened")
+                    return form
+        except Exception as exc:  # noqa: BLE001
+            attempts.append(f"homepage JS click failed -> {exc.__class__.__name__}")
+
         attempts.append("homepage menu -> no Beneficiary link/form found")
         return None
 
@@ -601,7 +687,7 @@ class BrowserEposClient:
                     # SPA homepage loads menus via API after first paint;
                     # wait for network to settle or we search too early.
                     await self._page.wait_for_load_state(
-                        "networkidle", timeout=min(timeout_ms, 12000))
+                        "networkidle", timeout=min(timeout_ms, 8000))
                 except Exception:
                     pass
                 await self._page.wait_for_timeout(800)
@@ -653,11 +739,17 @@ class BrowserEposClient:
             attempts.append(f"{candidate} -> HTTP {status} but no form found (landed {url})")
 
         net_tail = "; ".join(self._net_log[-6:])
+        closed_note = (
+            " NOTE: the Chromium window was closed before the check finished "
+            "(TargetClosedError) - please leave the Chromium window open until "
+            "the Site Health report appears; it closes by itself."
+            if any("TargetClosedError" in a for a in attempts) else "")
         raise EposError(
             "The real Chromium browser could not open the Beneficiary Details "
             f"form. Attempts: {' | '.join(attempts[-8:]) or 'none recorded'}"
             + (f" | Browser net log: {net_tail}" if net_tail else "")
             + f". Test {self.base_url} in your own browser. {INSTALL_HINT}"
+            + closed_note
         )
 
     async def _captcha_locator(self):

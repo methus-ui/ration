@@ -353,6 +353,34 @@ def test_browser_open_form_via_homepage_menu_click():
     assert form.rc_field == "ctl00_MainContent_txtRCNo"
 
 
+def test_browser_open_form_via_js_click_on_menu_item():
+    import asyncio
+
+    class JsClickPage(_FakePage):
+        async def evaluate(self, expr, arg=None):
+            if "closest" in expr:
+                self.url = "https://epos.jk.gov.in/SRC_Trans_Int"
+                self._html = _load("form_page.html")
+                return "LI :: SRC_Trans_Int"
+            if "a[href]" in expr:
+                return {"title": "dash", "url": "https://epos.jk.gov.in/",
+                        "anchors": [], "benef": []}
+            if "get_Public_Menus" in expr:
+                return {"objs": [], "strs": []}
+            return []
+
+    def handler(url, page):
+        if url.rstrip("/") == "https://epos.jk.gov.in":
+            return 200, "<html><body>dashboard</body></html>"
+        return 404, "<html><body>404</body></html>"
+
+    client = BrowserEposClient(
+        base_url="https://epos.jk.gov.in/SRC_Trans_Int", timeout=5, headless=True)
+    client._page = JsClickPage(handler)
+    form = asyncio.run(client._open_form())
+    assert form.rc_field == "ctl00_MainContent_txtRCNo"
+
+
 def test_app_build_helper_returns_nonempty_string():
     import app as app_module
 
@@ -366,7 +394,11 @@ def test_browser_open_form_follows_homepage_anchor():
     class AnchorPage(_FakePage):
         async def evaluate(self, expr, arg=None):
             if "a[href]" in expr:
-                return ["https://epos.jk.gov.in/SRC_Trans_Int :: Beneficiary Details"]
+                return {"title": "dash", "url": "https://epos.jk.gov.in/",
+                        "anchors": [["SRC_Trans_Int", "Beneficiary Details"]],
+                        "benef": []}
+            if "get_Public_Menus" in expr:
+                return {"objs": [], "strs": []}
             return []
 
     def handler(url, page):
