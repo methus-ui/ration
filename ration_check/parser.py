@@ -53,6 +53,14 @@ def _cell_text(cell) -> str:
     return _clean(cell.get_text(" ", strip=True))
 
 
+def _safe_int(value, default=1) -> int:
+    try:
+        return int(str(value).strip().strip('"\''))
+    except Exception:
+        m = re.search(r"\d+", str(value or ""))
+        return int(m.group()) if m else default
+
+
 def _table_rows(table):
     """Return (header_rows, data_rows); each cell is (text, colspan)."""
     header_rows, data_rows = [], []
@@ -60,7 +68,7 @@ def _table_rows(table):
         cells = tr.find_all(["th", "td"], recursive=False)
         if not cells:
             continue
-        parsed = [(_cell_text(c), int(c.get("colspan") or 1), c.name) for c in cells]
+        parsed = [(_cell_text(c), _safe_int(c.get("colspan")), c.name) for c in cells]
         texts = [t for t, _, _ in parsed if t]
         if not texts:
             continue

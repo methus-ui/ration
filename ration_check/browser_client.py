@@ -30,7 +30,9 @@ sees an ordinary Chromium. Runs headless by default (invisible);
 from __future__ import annotations
 
 import asyncio
+import datetime
 import glob
+import json
 import os
 import re
 import socket
@@ -257,6 +259,96 @@ def _sdms_endpoint(url: str) -> str:
     except Exception:
         pass
     return ""
+
+
+def _direct_payloads(rc_number: str, month: str | None, year: str | None) -> list[dict]:
+    """JSON payload variants for the sdms submit endpoint.
+
+    PC evidence: /Epos_Spring/sdms/SRC_Trans_Int rejects
+    form-urlencoded ("Content type ... not supported") - page JS
+    posts JSON. Field names follow the form (rc_no/captcha) and the
+    camelCase style of other portal endpoints (fpsId, month, year).
+    """
+    my: dict[str, str] = {}
+    if month:
+        my["month"] = month
+    if year:
+        my["year"] = year
+    return [
+        {"rc_no": rc_number, "captcha": "123456", **my},
+        {"rcNo": rc_number, "captcha": "123456", **my},
+        {"rc_no": rc_number, "captcha": "123456"},
+    ]
+
+
+def _html_fragments(text: str) -> list[str]:
+    """String values inside a JSON response that look like HTML."""
+    frags: list[str] = []
+    stripped = (text or "").strip()
+    if not (stripped.startswith("{") or stripped.startswith("[")):
+        return frags
+    try:
+        obj = json.loads(stripped)
+    except Exception:
+        return frags
+    stack = [obj]
+    while stack:
+        cur = stack.pop()
+        if isinstance(cur, str):
+            if "<" in cur and ">" in cur:
+                frags.append(cur)
+        elif isinstance(cur, dict):
+            stack.extend(cur.values())
+        elif isinstance(cur, list):
+            stack.extend(cur)
+    return frags
+
+
+def _parse_direct_response(text: str, rc_number: str):
+    """Parse a directpost response: raw HTML, or HTML inside JSON."""
+    def _try_parse(chunk: str):
+        try:
+            return parse_result_html(chunk, rc_number_hint=rc_number)
+        except Exception:
+            return None
+
+    parsed = _try_parse(text)
+    if parsed is not None and parsed.found:
+        return parsed
+    for frag in _html_fragments(text):
+        other = _try_parse(frag)
+        if other is None:
+            continue
+        if other.found:
+            return other
+        if other.captcha_error:
+            parsed = other
+    if parsed is None:
+        parsed = _try_parse("") or parse_result_html(
+            "", rc_number_hint=rc_number)
+    return parsed
+
+
+async def _page_month_year(page):
+    """Current Month/Year select values from the live form (or today)."""
+    month = year = None
+    try:
+        selects = await page.evaluate(
+            """() => [...document.querySelectorAll('select')].map(s => ({
+              value: s.value || '',
+              text: (s.options[s.selectedIndex]?.text || '').trim()
+            }))""")
+        for sel in selects or []:
+            v = str(sel.get("value") or "").strip()
+            t = str(sel.get("text") or "").strip()
+            if year is None and re.fullmatch(r"\d{4}", v or t):
+                year = v or t
+            elif month is None and re.fullmatch(r"(0?[1-9]|1[0-2])", v or t):
+                month = v or t
+    except Exception:
+        pass
+    today = datetime.date.today()
+    return month or str(today.month), year or str(today.year)
 
 
 class BrowserEposClient:
@@ -1048,14 +1140,15 @@ class BrowserEposClient:
             pass
 
     async def _submit_direct(self, page, form, rc_number: str):
-        """POST the live form via the context request API (no page JS).
+        """POST the Beneficiary form without page JS, fresh session.
 
-        Fresh-session variant: cookies are cleared first, so the POST
-        arrives in a server session that never fetched a captcha
-        image (the state of the user's everyday browser, where any
-        code passes). Tries the discovered form action, then the
-        Spring endpoint /Epos_Spring/sdms/SRC_Trans_Int seen in PC
-        XHR logs during real submits.
+        PC evidence: /SRC_Trans_Int is GET-only (405 on POST) and
+        /Epos_Spring/sdms/SRC_Trans_Int is a Spring JSON endpoint
+        (500 on form-urlencoded). So: clear cookies (fresh session,
+        no stored captcha), then POST JSON payload variants to the
+        sdms endpoint; JSON/form posts to the form action remain as
+        fallbacks for other deployments. HTTP errors are attempt
+        failures (fall through to OCR), never "not found" verdicts.
 
         Returns (status, ParsedResult) like _submit.
         """
@@ -1079,55 +1172,75 @@ class BrowserEposClient:
             data[form.captcha_field] = "123456"
         if form.submit_field:
             data[form.submit_field] = form.submit_value
-        method = (form.method or "POST").upper()
-        try:
-            cands = _embedded_captcha_candidates(await page.content())
-            if cands:
-                print(f"[browser] embedded captcha candidates in page: {cands}",
-                      flush=True)
-        except Exception:
-            pass
-        print(f"[browser] directpost: {method} {form.action_url} "
-              f"fields={sorted(data)[:14]}", flush=True)
+        month, year = await _page_month_year(page)
+        payloads = _direct_payloads(rc_number, month, year)
+        print(f"[browser] directpost: month={month} year={year} "
+              f"form_fields={sorted(data)[:14]}", flush=True)
         try:
             await self._context.clear_cookies()
-            print("[browser] directpost: cookies cleared (fresh session; "
-                  "no captcha image fetched in it)", flush=True)
+            print("[browser] directpost: cookies cleared (fresh session)",
+                  flush=True)
         except Exception:
             pass
-        urls: list[str] = []
-        for url in (form.action_url, _sdms_endpoint(form.action_url or page.url)):
-            if url and url not in urls:
-                urls.append(url)
-        saw_captcha_error = False
+        sdms = _sdms_endpoint(form.action_url or page.url)
+        attempts: list[tuple[str, str, dict]] = []
+        for payload in payloads:
+            attempts.append((sdms, "json", payload))
+        if form.action_url and form.action_url != sdms:
+            attempts.append((form.action_url, "json", payloads[0]))
+            attempts.append((form.action_url, "form", dict(data)))
+        saw_captcha_error = saw_notfound200 = saw_http_error = False
         last_parsed = None
-        for url in urls:
+        seen: set[tuple[str, str, str]] = set()
+        for url, kind, payload in attempts:
+            if not url:
+                continue
+            key = (url, kind, json.dumps(payload, sort_keys=True, default=str))
+            if key in seen:
+                continue
+            seen.add(key)
             try:
-                if method == "GET":
+                if kind == "json":
+                    resp = await self._context.request.post(
+                        url, data=json.dumps(payload),
+                        headers={"Content-Type": "application/json",
+                                 "X-Requested-With": "XMLHttpRequest",
+                                 "Referer": page.url},
+                        timeout=15000)
+                elif (form.method or "POST").upper() == "GET":
                     resp = await self._context.request.get(
-                        url, params=data,
+                        url, params=payload,
                         headers={"Referer": page.url}, timeout=15000)
                 else:
                     resp = await self._context.request.post(
-                        url, form=data,
+                        url, form=payload,
                         headers={"Referer": page.url}, timeout=15000)
                 text = await resp.text()
                 status_code = resp.status
             except Exception as exc:
-                print(f"[browser] directpost ERROR {url}: {exc}", flush=True)
+                print(f"[browser] directpost ERROR {url} ({kind}): {exc}",
+                      flush=True)
+                saw_http_error = True
                 continue
-            parsed = parse_result_html(text, rc_number_hint=rc_number)
-            print(f"[browser] directpost outcome: url={url} status={status_code} "
-                  f"found={parsed.found} captcha_error={parsed.captcha_error}",
-                  flush=True)
+            parsed = _parse_direct_response(text, rc_number)
+            print(f"[browser] directpost outcome: url={url} kind={kind} "
+                  f"status={status_code} found={parsed.found} "
+                  f"captcha_error={parsed.captcha_error}", flush=True)
+            if parsed.found and not parsed.captcha_error:
+                return "ok", parsed
+            if status_code >= 400:
+                saw_http_error = True
+            elif parsed.captcha_error:
+                saw_captcha_error = True
+            else:
+                saw_notfound200 = True
             if parsed.captcha_error or not parsed.found:
                 snippet = " ".join(re.sub(r"<[^>]+>", " ", text).split())[:300]
                 print(f"[browser] directpost rejected snippet: {snippet!r}",
                       flush=True)
-            if parsed.found and not parsed.captcha_error:
-                return "ok", parsed
-            saw_captcha_error = saw_captcha_error or parsed.captcha_error
             last_parsed = parsed
+            if saw_captcha_error:
+                break  # definitive: same code against other variants too
         # Refresh the on-page form so a following OCR attempt
         # screenshots an image matching the current session.
         try:
@@ -1135,7 +1248,11 @@ class BrowserEposClient:
                             timeout=8000)
         except Exception:
             pass
-        return ("captcha_failed" if saw_captcha_error else "not_found"), last_parsed
+        if last_parsed is None:
+            last_parsed = parse_result_html("", rc_number_hint=rc_number)
+        if saw_captcha_error or (saw_http_error and not saw_notfound200):
+            return "captcha_failed", last_parsed
+        return "not_found", last_parsed
 
     def fetch_captcha(self) -> CaptchaChallenge:
         return self._call(self._fetch_captcha())

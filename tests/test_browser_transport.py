@@ -664,3 +664,25 @@ def test_sdms_endpoint_derivation():
         "https://epos.jk.gov.in/Epos_Spring/sdms/SRC_Trans_Int"
     assert _sdms_endpoint("") == ""
     assert _sdms_endpoint("not a url") == ""
+
+
+def test_direct_payloads_shape():
+    from ration_check.browser_client import _direct_payloads
+
+    payloads = _direct_payloads("011000250089", "12", "2026")
+    assert payloads[0] == {"rc_no": "011000250089", "captcha": "123456",
+                           "month": "12", "year": "2026"}
+    assert payloads[1]["rcNo"] == "011000250089"
+    assert payloads[2] == {"rc_no": "011000250089", "captcha": "123456"}
+
+
+def test_parse_direct_response_json_wrapped_html():
+    import json as _json
+
+    from ration_check.browser_client import _parse_direct_response
+
+    sample = _load("sample_result.html")
+    parsed = _parse_direct_response(_json.dumps({"data": {"html": sample}}),
+                                    "011000250386")
+    assert parsed.found
+    assert parsed.rc_number == "011000250386"
