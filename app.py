@@ -36,6 +36,7 @@ from ration_check.extract import extract_from_upload
 from ration_check.logic import ParsedResult, evaluate
 from ration_check.numbers import parse_rc_numbers
 from ration_check.ocr import ocr_available, try_ocr
+from ration_check.report import build_report_html, filter_rows
 from ration_check.site_health import check_site_health
 
 app = Flask(__name__)
@@ -635,15 +636,30 @@ def _job_for_export():
     return job, None
 
 
+def _export_filename(filt: str, ext: str) -> str:
+    names = {"success": "done_cards", "pending": "pending_cards",
+             "not_done": "not_done_cards", "no_transaction": "no_transaction_cards",
+             "manual_check": "check_manually_cards", "failed": "auth_failed_cards",
+             "not_found": "not_found_cards"}
+    key = (filt or "all").strip().lower()
+    if key not in names:
+        return {"csv": "ration_crosscheck.csv", "xlsx": "ration_crosscheck.xlsx",
+                "html": "ration_report.html"}[ext]
+    return f"ration_{names[key]}.{ext}"
+
+
 @app.get("/api/export.csv")
 def export_csv():
     job, error = _job_for_export()
     if error:
         return error
+    filt = request.args.get("filter", "all")
     return Response(
-        results_to_csv(job["results"], job.get("source_rows") or None),
+        results_to_csv(filter_rows(job["results"], filt),
+                       job.get("source_rows") or None),
         mimetype="text/csv",
-        headers={"Content-Disposition": "attachment; filename=ration_crosscheck.csv"},
+        headers={"Content-Disposition":
+                 f"attachment; filename={_export_filename(filt, 'csv')}"},
     )
 
 
@@ -652,10 +668,27 @@ def export_xlsx():
     job, error = _job_for_export()
     if error:
         return error
+    filt = request.args.get("filter", "all")
     return Response(
-        results_to_xlsx(job["results"], job.get("source_rows") or None),
+        results_to_xlsx(filter_rows(job["results"], filt),
+                        job.get("source_rows") or None),
         mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        headers={"Content-Disposition": "attachment; filename=ration_crosscheck.xlsx"},
+        headers={"Content-Disposition":
+                 f"attachment; filename={_export_filename(filt, 'xlsx')}"},
+    )
+
+
+@app.get("/api/export.html")
+def export_html():
+    job, error = _job_for_export()
+    if error:
+        return error
+    filt = request.args.get("filter", "all")
+    return Response(
+        build_report_html(job["results"], filt),
+        mimetype="text/html; charset=utf-8",
+        headers={"Content-Disposition":
+                 f"attachment; filename={_export_filename(filt, 'html')}"},
     )
 
 

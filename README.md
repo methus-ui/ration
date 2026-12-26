@@ -131,10 +131,12 @@ Then:
    **result file — ⬇ Result CSV or ⬇ Result Excel** — everything in one
    file (RC, file S.No + family head when uploaded from a PDF index, FPS,
    members, auth status, column check, per-commodity kg + status, verdict,
-   summary).
-4. Not sure yet? Press **▶ Preview Demo Results** — no internet needed. It
-   shows your screenshot card plus a >7-member example, a Partial example and a “Not Done” (missing column) example,
-   clearly tagged `DEMO`.
+   summary). The **Download by status** buttons fetch filtered CSV lists
+   (Done / Pending / Not Done / No Transaction / Check Manually only), and
+   the **HTML report** downloads a tidy standalone page grouped by status
+   with member details inside each card.
+4. Portal not answering? Press **Check NIC site health** for the
+   step-by-step diagnosis.
 
 > The month shown is the portal's current month (the portal decides; e.g.
 > December 2026 in your screenshot). There is no month picker because the

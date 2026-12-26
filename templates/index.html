@@ -94,6 +94,16 @@
           <button type="button" class="btn btn-outline" id="siteHealthBtn">Check NIC site health</button>
           <a class="btn btn-outline" href="/api/download.zip" title="Download the full app and run it on your PC with run.bat">Download app (PC)</a>
         </div>
+        <p class="dl-title">Download by status</p>
+        <div class="dl-grid">
+          <button type="button" class="btn btn-outline btn-sm dl-filter" data-fmt="csv" data-filter="success" disabled>Done list</button>
+          <button type="button" class="btn btn-outline btn-sm dl-filter" data-fmt="csv" data-filter="pending" disabled>Pending list</button>
+          <button type="button" class="btn btn-outline btn-sm dl-filter" data-fmt="csv" data-filter="not_done" disabled>Not Done list</button>
+          <button type="button" class="btn btn-outline btn-sm dl-filter" data-fmt="csv" data-filter="no_transaction" disabled>No Transaction list</button>
+          <button type="button" class="btn btn-outline btn-sm dl-filter" data-fmt="csv" data-filter="manual_check" disabled>Check Manually list</button>
+          <button type="button" class="btn btn-outline btn-sm dl-filter" id="reportHtmlBtn" data-fmt="html" data-filter="all" disabled>HTML report</button>
+        </div>
+        <p class="hint">Filtered lists download as CSV. The HTML report opens as a tidy page grouped Done / Pending / Not Done / No Transaction, with member details inside each card.</p>
         <p id="errorBox" class="error" hidden></p>
         <p class="hint fine-print">Checking runs through a real Chromium browser in the background. If the portal is unreachable from this machine, use <strong>Check NIC site health</strong> for the step-by-step diagnosis.</p>
       </section>

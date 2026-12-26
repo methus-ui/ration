@@ -247,6 +247,7 @@ function renderResults() {
   els.resultsCard.hidden = results.length === 0 && !pollTimer;
   els.exportBtn.disabled = !jobId;
   if (els.exportXlsxBtn) els.exportXlsxBtn.disabled = !jobId;
+  document.querySelectorAll(".dl-filter").forEach((b) => { b.disabled = !jobId; });
   if (!results.length) return;
   const counts = {};
   results.forEach((r) => { const v = verdictFromResult(r); counts[v] = (counts[v] || 0) + 1; });
@@ -451,9 +452,9 @@ els.skipBtn.addEventListener("click", async () => {
   } catch (e) { showError(e.message); } finally { setBusy(false); }
 });
 
-async function downloadResult(fmt, filename) {
+async function downloadResult(fmt, filename, filter) {
   if (!jobId) return;
-  const resp = await fetch(`/api/export.${fmt}?job_id=${encodeURIComponent(jobId)}`);
+  const resp = await fetch(`/api/export.${fmt}?job_id=${encodeURIComponent(jobId)}&filter=${encodeURIComponent(filter || "all")}`);
   if (!resp.ok) { showError("Export failed - run a check first."); return; }
   const blob = await resp.blob();
   const a = document.createElement("a");
@@ -462,6 +463,21 @@ async function downloadResult(fmt, filename) {
   a.click();
   URL.revokeObjectURL(a.href);
 }
-els.exportBtn.addEventListener("click", () => downloadResult("csv", "ration_crosscheck.csv"));
-els.exportXlsxBtn.addEventListener("click", () => downloadResult("xlsx", "ration_crosscheck.xlsx"));
+els.exportBtn.addEventListener("click", () => downloadResult("csv", "ration_crosscheck.csv", "all"));
+els.exportXlsxBtn.addEventListener("click", () => downloadResult("xlsx", "ration_crosscheck.xlsx", "all"));
+const FILTER_FILE_NAMES = {
+  success: "done_cards", pending: "pending_cards", not_done: "not_done_cards",
+  no_transaction: "no_transaction_cards", manual_check: "check_manually_cards",
+  failed: "auth_failed_cards", not_found: "not_found_cards",
+};
+document.querySelectorAll(".dl-filter").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    const fmt = btn.dataset.fmt || "csv";
+    const filt = btn.dataset.filter || "all";
+    const filename = fmt === "html"
+      ? (filt === "all" ? "ration_report.html" : `ration_${FILTER_FILE_NAMES[filt] || "cards"}.html`)
+      : `ration_${FILTER_FILE_NAMES[filt] || "crosscheck"}.csv`;
+    downloadResult(fmt, filename, filt);
+  });
+});
 refreshCount();
