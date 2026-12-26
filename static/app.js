@@ -15,6 +15,15 @@ const els = {
 let jobId = null;
 let results = [];
 let pollTimer = null;
+// First 30 numbers of the Yarigund list — same as sample_data/demo_30_numbers.txt
+const DEMO_30 = [
+  "011000250075", "011000250076", "011000250077", "011000250079", "011000250080",
+  "011000250081", "011000250085", "011000250086", "011000250087", "011000250088",
+  "011000250089", "011000250090", "011000250091", "011000250127", "011000250271",
+  "011000250275", "011000250279", "011000250280", "011000239123", "011000245687",
+  "011000246323", "011000247016", "011000250093", "011000250094", "011000250095",
+  "011000250096", "011000250097", "011000250098", "011000250099", "011000250100",
+];
 
 const VERDICT_ORDER = ["SUCCESS", "PARTIAL", "NOT_DONE", "NO_TRANSACTION", "FAILED", "MANUAL_CHECK", "NOT_FOUND"];
 const VERDICT_LABELS = {
@@ -55,6 +64,12 @@ $("sampleBtn").addEventListener("click", () => {
   const manual = document.querySelector('input[name="mode"][value="manual"]');
   if (manual) { manual.checked = true; manual.dispatchEvent(new Event("change", { bubbles: true })); }
   els.count.textContent = "1 test number loaded — press Start Cross-Check";
+});
+$("demo30Btn").addEventListener("click", () => {
+  els.numbers.value = DEMO_30.join("\n");
+  refreshCount();
+  els.count.textContent =
+    "30 demo numbers loaded — press Start Cross-Check (Auto Text checks all 30 automatically; Manual asks captcha per card)";
 });
 
 document.querySelectorAll('input[name="mode"]').forEach((r) =>

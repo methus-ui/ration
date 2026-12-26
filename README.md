@@ -109,8 +109,11 @@ Then:
    also keeps each card's S.No + family-head name for the result file) and
    shows them in the box. You can also paste numbers directly (one per line
    or comma-separated — leading zeros kept). The numbers in
-   `sample_data/ration_numbers.txt` are your examples; the Yarigund list
-   extracted earlier is in `sample_data/yarigund_ration_numbers.txt`.
+   For a first test, use the page buttons *Load 1 test number* or
+   *Load demo 30 numbers* (first 30 of the Yarigund list, also in
+   `sample_data/demo_30_numbers.txt`); the full Yarigund list is in
+   `sample_data/yarigund_ration_numbers.txt`. `sample_data/ration_numbers.txt`
+   intentionally contains no card numbers.
 2. Pick a captcha mode and press **Start Cross-Check**:
    - **Auto Text / Auto OCR** — the whole list is checked in the background
      (progress bar + live results; a few hundred cards take minutes). This
@@ -137,7 +140,7 @@ Then:
 ```bash
 python cli.py --rc 011000250386 011000250092
 python cli.py --pdf "INDEX YARIGUND.pdf" --mode text --out yarigund_results.xlsx
-python cli.py --file sample_data/ration_numbers.txt --mode manual --out results.csv
+python cli.py --file sample_data/demo_30_numbers.txt --mode manual --out results.csv
 python cli.py --file mylist.txt --mode text --captcha-text 1234
 python cli.py --demo                 # offline preview
 ```
