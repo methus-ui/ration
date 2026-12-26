@@ -57,21 +57,32 @@ def test_submit_flow_ok():
     assert sent[client.form.rc_field] == "011000250386"
 
 
-class SlashOnlySession(StubSession):
-    """404 on the bare path, form only at the trailing-slash variant."""
+class JspOnlySession(StubSession):
+    """404 on bare + trailing-slash paths, form only at the .jsp variant
+    (the real portal behaviour reported from a user's PC)."""
 
     def request(self, method, url, **kwargs):
-        if method == "GET" and url == "https://epos.jk.gov.in/SRC_Trans_Int":
+        if method == "GET" and url in (
+            "https://epos.jk.gov.in/SRC_Trans_Int",
+            "https://epos.jk.gov.in/SRC_Trans_Int/",
+        ):
             return FakeResp(text="404 not found", status_code=404, url=url)
         return super().request(method, url, **kwargs)
 
 
-def test_open_form_falls_back_to_slash_variant_on_404():
-    client = EposClient()
-    client.session = SlashOnlySession()
+def test_open_form_falls_back_to_jsp_variant_on_404():
+    client = EposClient(base_url="https://epos.jk.gov.in/SRC_Trans_Int")
+    client.session = JspOnlySession()
     info = client.open_form()
     assert info.rc_field  # form discovered on the variant that worked
-    assert client.form_url == "https://epos.jk.gov.in/SRC_Trans_Int/"
+    assert client.form_url == "https://epos.jk.gov.in/SRC_Trans_Int.jsp"
+
+
+def test_default_url_is_the_jsp_page():
+    from ration_check.client import DEFAULT_URL, candidate_urls
+
+    assert DEFAULT_URL == "https://epos.jk.gov.in/SRC_Trans_Int.jsp"
+    assert candidate_urls("https://epos.jk.gov.in/SRC_Trans_Int")[1] == DEFAULT_URL
 
 
 def test_ensure_ok_404_message_is_diagnostic():

@@ -1,7 +1,7 @@
 # Ration Card Biometric Cross-Check (J&K ePOS)
 
 A small software tool that takes a **list of ration card numbers**, checks each
-one on the J&K ePOS portal — <https://epos.jk.gov.in/SRC_Trans_Int> — and
+one on the J&K ePOS portal — <https://epos.jk.gov.in/SRC_Trans_Int.jsp> — and
 cross-checks whether the **biometric authentication succeeded** and whether the
 **full entitlement was actually lifted** that month.
 

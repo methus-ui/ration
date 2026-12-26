@@ -20,18 +20,9 @@ from urllib.parse import urlparse
 
 import requests
 
-from .client import DEFAULT_URL, USER_AGENT, discover_form
+from .client import DEFAULT_URL, USER_AGENT, candidate_urls, discover_form
 
-
-def _candidates(base_url: str) -> list[str]:
-    urls = [base_url]
-    if not base_url.endswith("/"):
-        urls.append(base_url.rstrip("/") + "/")
-    if base_url.startswith("https://"):
-        urls.append("http://" + base_url[len("https://"):])
-    elif base_url.startswith("http://"):
-        urls.append("https://" + base_url[len("http://"):])
-    return list(dict.fromkeys(urls))
+_candidates = candidate_urls
 
 
 def _step(name, status, detail, started):
@@ -199,7 +190,7 @@ def check_site_health(base_url: str | None = None, timeout: float = 10.0,
     elif flags["tcp_fail"] and not flags["saw_http"]:
         verdict, label = "UNREACHABLE", "Unreachable — network/portal not answering"
         guidance = ("TCP connection to the portal did not open. The portal may be busy/down "
-                    "or your network blocks it. Test https://epos.jk.gov.in/SRC_Trans_Int "
+                    "or your network blocks it. Test https://epos.jk.gov.in/SRC_Trans_Int.jsp "
                     "in the browser; retry in a few minutes or on another network.")
     elif flags["saw_404"] and flags["saw_http"]:
         verdict, label = "PATH_NOT_FOUND", "Path not found — portal answered 404"

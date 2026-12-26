@@ -189,7 +189,7 @@ def _probe_hint(exc: Exception | None, detail: str) -> tuple[str, str]:
             "The NIC portal did not respond within 15 seconds — it is often slow or busy, "
             "especially in daytime. This does not necessarily mean checking will fail: the "
             "checker itself waits up to 30 seconds per request. Try: open "
-            "https://epos.jk.gov.in/SRC_Trans_Int in your browser tab — if it loads (even "
+            "https://epos.jk.gov.in/SRC_Trans_Int.jsp in your browser tab — if it loads (even "
             "slowly), press Retry check and then Start. If the browser also times out, wait "
             "a few minutes and try again, or try another network."
         )
@@ -197,7 +197,7 @@ def _probe_hint(exc: Exception | None, detail: str) -> tuple[str, str]:
         return "not_found_path", (
             "The NIC server answered but returned 404 (page path not found) for "
             "SRC_Trans_Int. Test the exact URL in your browser tab: "
-            "https://epos.jk.gov.in/SRC_Trans_Int — if the browser also shows 404, "
+            "https://epos.jk.gov.in/SRC_Trans_Int.jsp — if the browser also shows 404, "
             "the portal path may have changed; send a screenshot of the address bar + "
             "page. If the browser opens the form, copy its exact URL and send it over."
         )
@@ -208,7 +208,7 @@ def _probe_hint(exc: Exception | None, detail: str) -> tuple[str, str]:
         )
     return "connection_failed", (
         "This machine could not connect to epos.jk.gov.in. Check your internet/DNS, and "
-        "test the site in your browser: https://epos.jk.gov.in/SRC_Trans_Int — if the "
+        "test the site in your browser: https://epos.jk.gov.in/SRC_Trans_Int.jsp — if the "
         "browser cannot open it either, try another network, then press Retry check."
     )
 

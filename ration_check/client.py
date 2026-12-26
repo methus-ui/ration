@@ -1,4 +1,4 @@
-"""HTTP client for https://epos.jk.gov.in/SRC_Trans_Int
+"""HTTP client for https://epos.jk.gov.in/SRC_Trans_Int.jsp
 
 The portal page contains a small form: ration-card number + a captcha
 image + Submit. Field names are discovered from the served HTML (the
@@ -28,7 +28,29 @@ from bs4 import BeautifulSoup
 
 from .parser import parse_result_html
 
-DEFAULT_URL = "https://epos.jk.gov.in/SRC_Trans_Int"
+DEFAULT_URL = "https://epos.jk.gov.in/SRC_Trans_Int.jsp"
+
+
+def candidate_urls(base_url: str) -> list[str]:
+    """Form URL variants to try, in order.
+
+    The real AePDS page is ``SRC_Trans_Int.jsp`` — the bare path returns
+    HTTP 404 (confirmed from a user's PC: DNS/TCP fine, bare + slash
+    both 404). We still try the toggle/slash/scheme variants so a
+    future portal move degrades gracefully instead of hard-failing.
+    """
+    urls = [base_url]
+    if base_url.endswith(".jsp"):
+        urls.append(base_url[: -len(".jsp")])
+    elif not base_url.endswith("/"):
+        urls.append(base_url + ".jsp")
+    if not base_url.endswith("/"):
+        urls.append(base_url.rstrip("/") + "/")
+    if base_url.startswith("https://"):
+        urls.append("http://" + base_url[len("https://"):])
+    elif base_url.startswith("http://"):
+        urls.append("https://" + base_url[len("http://"):])
+    return list(dict.fromkeys(urls))
 USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/124.0 Safari/537.36"
@@ -187,7 +209,7 @@ class EposClient:
             return EposError(
                 "The NIC portal (epos.jk.gov.in) did not respond in time — it is "
                 "often slow or busy, especially in daytime. Wait a few minutes and "
-                "try again. Quick test: open https://epos.jk.gov.in/SRC_Trans_Int "
+                "try again. Quick test: open https://epos.jk.gov.in/SRC_Trans_Int.jsp "
                 "in your browser; if it also loads very slowly or times out, the "
                 "portal/network is the bottleneck, not this software. "
                 f"({exc.__class__.__name__})"
@@ -237,15 +259,7 @@ class EposClient:
             )
 
     def _candidate_urls(self) -> list[str]:
-        """Form URL variants to try (portal path is sometimes slash-sensitive)."""
-        urls = [self.base_url]
-        if not self.base_url.endswith("/"):
-            urls.append(self.base_url.rstrip("/") + "/")
-        if self.base_url.startswith("https://"):
-            urls.append("http://" + self.base_url[len("https://"):])
-        elif self.base_url.startswith("http://"):
-            urls.append("https://" + self.base_url[len("http://"):])
-        return list(dict.fromkeys(urls))
+        return candidate_urls(self.base_url)
 
     # -- flow ------------------------------------------------------------
     def open_form(self) -> FormInfo:
