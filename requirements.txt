@@ -1,0 +1,13 @@
+flask>=3.0
+requests>=2.32
+beautifulsoup4>=4.12
+lxml>=5.0
+pillow>=10.0
+# Optional: enables --mode ocr / "Auto OCR" (also needs the `tesseract`
+# system binary:  sudo apt install tesseract-ocr   |   brew install tesseract
+#                  Windows: https://github.com/UB-Mannheim/tesseract/wiki )
+pytesseract>=0.3.10
+
+# Optional: PDF ration-number extraction tool (extract_rc_from_pdf.py)
+pypdf>=5.0
+openpyxl>=3.1

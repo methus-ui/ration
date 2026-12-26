@@ -1,0 +1,350 @@
+/* Ration Card Biometric Cross-Check — frontend flow */
+const $ = (id) => document.getElementById(id);
+const els = {
+  numbers: $("numbers"), file: $("fileInput"), count: $("countLabel"),
+  start: $("startBtn"), demo: $("demoBtn"), exportBtn: $("exportBtn"), exportXlsxBtn: $("exportXlsxBtn"),
+  batchWrap: $("batchProgressWrap"), batchBar: $("batchBar"), batchStatus: $("batchStatus"),
+  inputCard: $("inputCard"),
+  error: $("errorBox"), captchaCard: $("captchaCard"), captchaImg: $("captchaImg"),
+  captchaInput: $("captchaInput"), captchaBtn: $("captchaBtn"), refreshBtn: $("refreshBtn"),
+  skipBtn: $("skipBtn"), currentRc: $("currentRc"), progressLabel: $("progressLabel"),
+  attemptsLabel: $("attemptsLabel"), progressBar: $("progressBar"), captchaMsg: $("captchaMsg"),
+  resultsCard: $("resultsCard"), results: $("results"), stats: $("stats"),
+  autoTextRow: $("autoTextRow"), autoCaptcha: $("autoCaptcha"), ocrState: $("ocrState"),
+};
+let jobId = null;
+let results = [];
+let pollTimer = null;
+
+const VERDICT_ORDER = ["SUCCESS", "PARTIAL", "NOT_DONE", "NO_TRANSACTION", "FAILED", "MANUAL_CHECK", "NOT_FOUND"];
+const VERDICT_LABELS = {
+  SUCCESS: "Biometric Success", PARTIAL: "Partial", NOT_DONE: "Not Done", NO_TRANSACTION: "No Transaction",
+  FAILED: "Auth Failed", MANUAL_CHECK: "Check Manually", NOT_FOUND: "Not Found",
+};
+
+function extractNumbers(text) {
+  const found = text.match(/\d{8,}/g) || [];
+  return [...new Set(found)];
+}
+function refreshCount() {
+  const n = extractNumbers(els.numbers.value).length;
+  els.count.textContent = n ? `${n} number(s) ready` : "";
+}
+els.numbers.addEventListener("input", refreshCount);
+els.file.addEventListener("change", () => {
+  const f = els.file.files[0];
+  els.file.value = ""; // allow re-uploading the same file later
+  if (f) uploadWholeFile(f);
+});
+// Drag & drop a whole file anywhere on the input card.
+["dragenter", "dragover"].forEach((ev) => els.inputCard.addEventListener(ev, (e) => {
+  e.preventDefault(); els.inputCard.classList.add("drag-over");
+}));
+["dragleave", "drop"].forEach((ev) => els.inputCard.addEventListener(ev, (e) => {
+  e.preventDefault(); els.inputCard.classList.remove("drag-over");
+}));
+els.inputCard.addEventListener("drop", (e) => {
+  const f = e.dataTransfer.files && e.dataTransfer.files[0];
+  if (f) uploadWholeFile(f);
+});
+$("sampleBtn").addEventListener("click", () => {
+  els.numbers.value = "011000250386\n011000250092";
+  refreshCount();
+});
+
+document.querySelectorAll('input[name="mode"]').forEach((r) =>
+  r.addEventListener("change", () => {
+    const mode = document.querySelector('input[name="mode"]:checked').value;
+    els.autoTextRow.hidden = !(mode === "text");
+  })
+);
+fetch("/api/health").then((r) => r.json()).then((h) => {
+  els.ocrState.textContent = h.ocr_available ? "installed ✓" : "not installed (see README)";
+  const banner = document.getElementById("netBanner");
+  if (banner && h.epos_reachable === false) {
+    banner.hidden = false;
+    banner.className = "netbanner";
+    banner.innerHTML =
+      "<strong>⚠ Live NIC site is not reachable from where this preview is running</strong> " +
+      `(probe: ${escapeHtml(h.epos_probe || "failed")}). This hosted preview's network blocks government sites — your own internet is fine. ` +
+      "Demo mode works here. For live checking: <strong>Download App</strong> (button below) → extract ZIP → double-click <code>run.bat</code> → open <code>http://localhost:5000</code> on your PC.";
+  } else if (banner && h.epos_reachable === true) {
+    banner.hidden = false;
+    banner.className = "netbanner ok";
+    banner.innerHTML = "✓ This machine can reach <strong>epos.jk.gov.in</strong> — live checking will work here.";
+  }
+}).catch(() => { els.ocrState.textContent = "unknown"; });
+
+function showError(msg) {
+  if (!msg) { els.error.hidden = true; return; }
+  els.error.textContent = msg; els.error.hidden = false;
+}
+function setBusy(busy) {
+  els.start.disabled = busy; els.demo.disabled = busy;
+  els.start.textContent = busy ? "Checking…" : "Start Cross-Check";
+}
+
+async function postJson(url, body) {
+  const resp = await fetch(url, {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const data = await resp.json().catch(() => ({}));
+  if (!resp.ok) throw new Error(data.error || `Request failed (${resp.status})`);
+  if (data.error) throw new Error(data.error);
+  return data;
+}
+
+function verdictFromResult(r) { return r.verdict || "MANUAL_CHECK"; }
+
+function statusCell(c) {
+  if (c.status === "FULL") return '<span class="ok">✓ Full</span>';
+  if (c.status === "SHORT") return `<span class="mid">⚠ Short by ${c.shortfall} kg</span>`;
+  if (c.status === "MISSING") return '<span class="bad">✗ Not lifted</span>';
+  if (c.status === "NOT_ENTITLED") return '<span class="muted">— No entitlement</span>';
+  if (c.status === "AVAILED_NO_ENTITLEMENT") return '<span class="mid">Availed (no entitlement row)</span>';
+  return c.status;
+}
+
+function resultCard(r) {
+  const v = verdictFromResult(r);
+  const meta = [r.district, r.taluk, r.fps_id ? `FPS ${r.fps_id}` : "", r.scheme]
+    .filter(Boolean).join(" · ");
+  const authCls = r.auth_status === "SUCCESS" ? "ok" : (r.auth_status === "FAILED" ? "bad" : "mid");
+  const memberList = (r.members || []).map((m) =>
+    `<li>${escapeHtml(m.name)} <span class="muted">(${escapeHtml(m.member_id || "")}, ${escapeHtml(m.gender || "")}, ${escapeHtml(m.verification_status || "")})</span></li>`
+  ).join("");
+  const commRows = (r.commodities || []).map((c) => `<tr>
+      <td>${escapeHtml(c.name)}${c.expected_by_rule ? "" : ' <span class="muted">(extra)</span>'}</td>
+      <td class="num">${c.entitled ?? "-"}</td><td class="num">${c.availed ?? 0}</td>
+      <td>${statusCell(c)}</td></tr>`).join("");
+  return `<div class="result">
+    <div class="head">
+      <span class="rc">${escapeHtml(r.rc_number || "")}</span>
+      ${r.source === "demo" ? '<span class="demo-tag">DEMO</span>' : ""}
+      <span class="meta">${escapeHtml(meta)} · ${r.member_count || 0} member(s)</span>
+      <span class="badge ${v}">${escapeHtml(VERDICT_LABELS[v] || r.verdict_label || v)}</span>
+    </div>
+    <div class="body">
+      <p class="summary"><strong>${escapeHtml(r.summary || "")}</strong></p>
+      <p class="authline"><span class="${authCls}">●</span> ${escapeHtml(r.auth_detail || "")}</p>
+      ${columnLine(r)}
+      ${commRows ? `<table class="commodities"><tr><th>Commodity</th><th class="num">Entitled (kg)</th><th class="num">Availed (kg)</th><th>Status</th></tr>${commRows}</table>` : ""}
+      <details><summary>Member &amp; rule details (${escapeHtml(r.household_rule || "")})</summary>
+        ${memberList ? `<ol class="members">${memberList}</ol>` : '<p class="hint">No member rows returned.</p>'}
+      </details>
+    </div></div>`;
+}
+
+function columnLine(r) {
+  if (!r.column_status) return "";
+  const expected = (r.expected_commodities || []).join(", ");
+  const n = r.member_count || 0;
+  if (r.column_status === "OK") {
+    return `<p class="authline"><span class="ok">✓ Columns OK</span> — ${n} member(s): ${escapeHtml(expected)} (${(r.present_columns || []).length}/${(r.expected_commodities || []).length})</p>`;
+  }
+  if (r.column_status === "MISSING") {
+    return `<p class="authline"><span class="bad">✗ NOT DONE — column check failed</span> — ${n} member(s) need: ${escapeHtml(expected)}. Missing: ${escapeHtml((r.missing_columns || []).join(", "))}</p>`;
+  }
+  return `<p class="authline"><span class="mid">⚠ Column mismatch</span> — ${n} member(s) should have exactly: ${escapeHtml(expected)}. Extra: ${escapeHtml((r.extra_columns || []).join(", "))}</p>`;
+}
+
+function escapeHtml(s) {
+  return String(s ?? "").replace(/[&<>"']/g, (ch) =>
+    ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
+}
+
+function renderResults() {
+  els.resultsCard.hidden = results.length === 0 && !pollTimer;
+  els.exportBtn.disabled = !jobId;
+  if (els.exportXlsxBtn) els.exportXlsxBtn.disabled = !jobId;
+  if (!results.length) return;
+  const counts = {};
+  results.forEach((r) => { const v = verdictFromResult(r); counts[v] = (counts[v] || 0) + 1; });
+  els.stats.innerHTML =
+    `<span class="chip">Total <b>${results.length}</b></span>` +
+    VERDICT_ORDER.filter((v) => counts[v]).map((v) =>
+      `<span class="chip ${v}">${VERDICT_LABELS[v]} <b>${counts[v]}</b></span>`).join("");
+  els.results.innerHTML = results.map(resultCard).join("");
+}
+
+function showCaptchaStep(data) {
+  els.captchaCard.hidden = false;
+  els.currentRc.textContent = data.current_rc || "";
+  els.captchaImg.src = data.captcha_image || "";
+  els.captchaInput.value = "";
+  els.progressLabel.textContent = `Number ${data.index + 1} of ${data.total}`;
+  els.attemptsLabel.textContent = data.attempts ? `(${data.attempts} wrong try)` : "";
+  els.captchaMsg.textContent = data.message || "";
+  els.progressBar.style.width = `${(data.index / Math.max(data.total, 1)) * 100}%`;
+  els.captchaInput.focus();
+  els.captchaCard.scrollIntoView({ behavior: "smooth", block: "nearest" });
+}
+
+function finishRun(finalResults) {
+  if (Array.isArray(finalResults)) results = finalResults;
+  els.batchWrap.hidden = true;
+  els.captchaCard.hidden = true;
+  els.progressBar.style.width = "100%";
+  renderResults();
+  els.resultsCard.scrollIntoView({ behavior: "smooth", block: "nearest" });
+}
+
+/* ---- Whole-file batch runs (background polling) ---- */
+function stopPolling() {
+  if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+}
+function updateBatch(doneCount, total, status) {
+  els.batchWrap.hidden = false;
+  els.resultsCard.hidden = false;
+  els.batchBar.style.width = `${total ? (doneCount / total) * 100 : 0}%`;
+  els.batchStatus.textContent =
+    `Checking ${doneCount} of ${total} card(s)… (${status}) — results appear below as they complete. ` +
+    "You can leave this tab open; download the result file when finished.";
+}
+function startPolling() {
+  stopPolling();
+  els.captchaCard.hidden = true;
+  const tick = async () => {
+    try {
+      const resp = await fetch(`/api/jobs/${encodeURIComponent(jobId)}`);
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(data.error || `Status check failed (${resp.status})`);
+      if (Array.isArray(data.results)) results = data.results;
+      updateBatch(data.done_count || 0, data.total || 0, data.status || "");
+      renderResults();
+      if (data.status === "done") {
+        stopPolling(); setBusy(false);
+        els.batchStatus.textContent = `Done — checked ${data.done_count} of ${data.total} card(s). Download your result file (CSV/Excel) above.`;
+        finishRun(results);
+        els.batchWrap.hidden = false;
+      } else if (data.status === "error") {
+        stopPolling(); setBusy(false);
+        showError(data.error || "Batch check failed.");
+        els.batchStatus.textContent = `Stopped with error after ${data.done_count} of ${data.total} card(s). Download the partial result file if shown.`;
+      }
+    } catch (e) {
+      stopPolling(); setBusy(false); showError(e.message);
+    }
+  };
+  tick();
+  pollTimer = setInterval(tick, 2000);
+}
+
+/* Upload a whole file: server extracts RC numbers, then (in Auto
+   Text / Auto OCR mode) checks the whole list in the background. */
+async function uploadWholeFile(file) {
+  showError(""); stopPolling();
+  results = []; jobId = null; renderResults();
+  els.captchaCard.hidden = true; els.batchWrap.hidden = true;
+  const mode = document.querySelector('input[name="mode"]:checked').value;
+  setBusy(true);
+  els.count.textContent = `Reading ${file.name}… extracting ration card numbers…`;
+  try {
+    const fd = new FormData();
+    fd.append("file", file);
+    fd.append("mode", mode);
+    fd.append("captcha_text", els.autoCaptcha.value.trim() || "1234");
+    const resp = await fetch("/api/upload", { method: "POST", body: fd });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) throw new Error(data.error || `Upload failed (${resp.status})`);
+    els.numbers.value = (data.numbers || []).join("\n");
+    refreshCount();
+    const namesNote = data.with_names ? `, ${data.with_names} with family-head names` : "";
+    els.count.textContent =
+      `✓ Extracted ${data.count} RC number(s) from ${data.file_name} (${data.method}${namesNote})`;
+    if (data.extracted_only) {
+      els.count.textContent += " — now press Start Cross-Check (Manual mode asks captcha per card; Auto Text/OCR checks the whole file in one go).";
+      setBusy(false);
+      return;
+    }
+    jobId = data.job_id;
+    results = [];
+    updateBatch(0, data.total || data.count, "running");
+    startPolling(); // busy stays on until polling finishes
+  } catch (e) {
+    showError(e.message);
+    els.count.textContent = "";
+    setBusy(false);
+  }
+}
+
+async function startRun(modeOverride) {
+  showError("");
+  const mode = modeOverride || document.querySelector('input[name="mode"]:checked').value;
+  const numbers = extractNumbers(els.numbers.value);
+  if (mode !== "demo" && !numbers.length) {
+    showError("Paste or upload at least one ration card number first.");
+    return;
+  }
+  stopPolling();
+  results = []; renderResults(); els.resultsCard.hidden = true;
+  els.captchaCard.hidden = true; els.batchWrap.hidden = true;
+  setBusy(true);
+  try {
+    const data = await postJson("/api/start", {
+      numbers, mode, captcha_text: els.autoCaptcha.value.trim() || "1234",
+    });
+    jobId = data.job_id || null;
+    if (data.done) { finishRun(data.results || []); return; }
+    if (data.pending) { // background whole-list run: poll progress
+      results = [];
+      updateBatch(0, data.total || numbers.length, "running");
+      startPolling();
+      return;
+    }
+    if (data.results) { results = data.results; }
+    showCaptchaStep(data);
+    renderResults();
+  } catch (e) {
+    showError(e.message);
+  } finally { if (!pollTimer) setBusy(false); }
+}
+els.start.addEventListener("click", () => startRun());
+els.demo.addEventListener("click", () => startRun("demo"));
+
+async function submitCaptcha() {
+  const text = els.captchaInput.value.trim();
+  if (!text) { els.captchaMsg.textContent = "Type the captcha shown in the image first."; return; }
+  setBusy(true); showError("");
+  try {
+    const data = await postJson("/api/captcha", { job_id: jobId, captcha_text: text });
+    if (data.results) results = data.results;
+    if (data.status === "captcha_failed") { showCaptchaStep(data); renderResults(); return; }
+    if (data.done) { finishRun(data.results || results); return; }
+    showCaptchaStep(data); renderResults();
+  } catch (e) { showError(e.message); } finally { setBusy(false); }
+}
+els.captchaBtn.addEventListener("click", submitCaptcha);
+els.captchaInput.addEventListener("keydown", (e) => { if (e.key === "Enter") submitCaptcha(); });
+
+els.refreshBtn.addEventListener("click", async () => {
+  try {
+    const data = await postJson("/api/refresh", { job_id: jobId });
+    els.captchaImg.src = data.captcha_image; els.captchaInput.value = "";
+    els.captchaInput.focus();
+  } catch (e) { showError(e.message); }
+});
+els.skipBtn.addEventListener("click", async () => {
+  setBusy(true);
+  try {
+    const data = await postJson("/api/skip", { job_id: jobId });
+    if (data.results) results = data.results;
+    if (data.done) finishRun(data.results || results); else { showCaptchaStep(data); renderResults(); }
+  } catch (e) { showError(e.message); } finally { setBusy(false); }
+});
+
+async function downloadResult(fmt, filename) {
+  if (!jobId) return;
+  const resp = await fetch(`/api/export.${fmt}?job_id=${encodeURIComponent(jobId)}`);
+  if (!resp.ok) { showError("Export failed - run a check first."); return; }
+  const blob = await resp.blob();
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = filename;
+  a.click();
+  URL.revokeObjectURL(a.href);
+}
+els.exportBtn.addEventListener("click", () => downloadResult("csv", "ration_crosscheck.csv"));
+els.exportXlsxBtn.addEventListener("click", () => downloadResult("xlsx", "ration_crosscheck.xlsx"));
+refreshCount();

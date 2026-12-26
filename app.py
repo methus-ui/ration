@@ -1,0 +1,508 @@
+"""Web UI for the Ration Card Biometric Cross-Check.
+
+Run locally (on a machine where epos.jk.gov.in opens):
+
+    python app.py            # http://localhost:5000
+
+Modes:
+  * manual - for each RC number the portal captcha image is shown and
+             you type it in (always works, server-validated captcha).
+  * text   - auto-submit a fixed captcha text (default 1234); works if
+             the deployment does not strictly validate the captcha.
+  * ocr    - auto-solve the captcha image with Tesseract (optional).
+  * demo   - no network: shows the screenshot example + synthetic
+             examples so the cross-check logic can be previewed.
+"""
+
+from __future__ import annotations
+
+import base64
+import csv
+import io
+import os
+import threading
+import time
+import uuid
+import warnings
+import zipfile
+
+import requests
+from flask import Flask, Response, jsonify, render_template, request
+
+from ration_check.client import DEFAULT_URL, USER_AGENT, EposClient, EposError, human_delay
+from ration_check.demo import demo_results
+from ration_check.extract import extract_from_upload
+from ration_check.logic import ParsedResult, evaluate
+from ration_check.numbers import parse_rc_numbers
+from ration_check.ocr import ocr_available, try_ocr
+
+app = Flask(__name__)
+
+# job_id -> {client, queue, index, results, mode, attempts}
+JOBS: dict[str, dict] = {}
+
+
+def _data_uri(challenge) -> str:
+    b64 = base64.b64encode(challenge.image_bytes).decode()
+    return f"data:{challenge.content_type};base64,{b64}"
+
+
+def _placeholder(rc: str, verdict: str, label: str, summary: str, source="live") -> dict:
+    result = evaluate(ParsedResult(rc_number=rc, found=False), source=source)
+    result.update(verdict=verdict, verdict_label=label, summary=summary)
+    return result
+
+
+def _register_job(mode: str, queue: list[str], source_rows: dict | None = None) -> str:
+    job_id = uuid.uuid4().hex
+    JOBS[job_id] = {
+        "client": EposClient() if mode != "demo" else None,
+        "queue": queue,
+        "index": 0,
+        "results": [],
+        "mode": mode,
+        "attempts": 0,
+        "status": "queued",  # queued | running | done | error | manual
+        "error": None,
+        "source_rows": source_rows or {},
+    }
+    return job_id
+
+
+def _batch_running() -> bool:
+    return any(j.get("status") == "running" for j in JOBS.values())
+
+
+def _run_job_thread(job_id: str, solver: str, captcha_text: str) -> None:
+    """Background whole-queue check (text/ocr); frontend polls progress."""
+    job = JOBS[job_id]
+    job["status"] = "running"
+    try:
+        out = _run_auto(job, solver, captcha_text)
+        if out.get("error"):
+            job["status"] = "error"
+            job["error"] = out["error"]
+        else:
+            job["status"] = "done"
+    except Exception as exc:  # noqa: BLE001 - never strand the job in 'running'
+        job["status"] = "error"
+        job["error"] = f"{exc.__class__.__name__}: {exc}"
+
+
+def _job_payload(job: dict, job_id: str) -> dict:
+    return {
+        "job_id": job_id,
+        "status": job.get("status", "queued"),
+        "done": job.get("status") == "done",
+        "error": job.get("error"),
+        "total": len(job["queue"]),
+        "done_count": len(job["results"]),
+        "results": job["results"],
+    }
+
+
+def _advance(job: dict):
+    """Move to the next RC: return dict with next captcha or done flag."""
+    if job["index"] >= len(job["queue"]):
+        return {"done": True, "results": job["results"]}
+    rc = job["queue"][job["index"]]
+    job["attempts"] = 0
+    job["client"].open_form()
+    challenge = job["client"].fetch_captcha()
+    return {
+        "done": False,
+        "current_rc": rc,
+        "index": job["index"],
+        "total": len(job["queue"]),
+        "captcha_image": _data_uri(challenge),
+        "results": job["results"],
+    }
+
+
+def _run_auto(job: dict, solver: str, captcha_text: str) -> dict:
+    """Server-side loop for text/ocr modes over the whole queue."""
+    client = job["client"]
+    for rc in job["queue"]:
+        done = None
+        last_error = ""
+        for _attempt in range(2):
+            try:
+                client.open_form()
+                challenge = client.fetch_captcha()
+                text = captcha_text if solver == "text" else (try_ocr(challenge.image_bytes) or "")
+                if not text:
+                    last_error = "OCR could not read the captcha image."
+                    break
+                status, parsed = client.submit(rc, text)
+            except EposError as exc:
+                return {"error": str(exc), "results": job["results"], "done": False}
+            if status in ("ok", "not_found"):
+                done = evaluate(parsed, source="live")
+                break
+            last_error = "captcha not accepted"
+        if done is None:
+            done = _placeholder(
+                rc, "MANUAL_CHECK", "Check Manually",
+                f"Auto captcha could not be accepted ({last_error}). "
+                "Use Manual mode and type the captcha image yourself.",
+            )
+        job["results"].append(done)
+        human_delay(0.6)
+    job["index"] = len(job["queue"])
+    return {"done": True, "results": job["results"]}
+
+
+@app.errorhandler(EposError)
+def _epos_error(exc):
+    return jsonify(error=str(exc)), 502
+
+
+@app.get("/")
+def index():
+    return render_template("index.html")
+
+
+_PROBE_CACHE: dict = {"at": 0.0, "reachable": False, "detail": ""}
+
+
+def _probe_epos() -> tuple[bool, str]:
+    """Can THIS machine reach the NIC portal right now? (cached 60s)
+
+    The hosted preview runs behind an egress firewall that drops
+    epos.jk.gov.in, so the probe fails there while succeeding on the
+    user's PC — the UI uses this to show the right guidance.
+    """
+    now = time.time()
+    if now - _PROBE_CACHE["at"] < 60 and _PROBE_CACHE["at"] > 0:
+        return _PROBE_CACHE["reachable"], _PROBE_CACHE["detail"]
+    url = os.environ.get("EPOS_URL", DEFAULT_URL)
+    reachable, detail = False, ""
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            resp = requests.get(
+                url, timeout=6, verify=False,
+                headers={"User-Agent": USER_AGENT},
+            )
+        reachable = resp.status_code < 500
+        detail = f"HTTP {resp.status_code}"
+    except Exception as exc:  # noqa: BLE001 - probe must never 500
+        detail = exc.__class__.__name__
+    _PROBE_CACHE.update(at=now, reachable=reachable, detail=detail)
+    return reachable, detail
+
+
+@app.get("/api/health")
+def health():
+    reachable, detail = _probe_epos()
+    return jsonify(
+        ok=True,
+        ocr_available=ocr_available(),
+        epos_url=os.environ.get("EPOS_URL", DEFAULT_URL),
+        epos_reachable=reachable,
+        epos_probe=detail,
+    )
+
+
+@app.get("/api/download.zip")
+def download_zip():
+    """Whole app as a ZIP, so the user can run it on their own PC."""
+    root = os.path.dirname(os.path.abspath(__file__))
+    skip_dirs = {".venv", ".git", "__pycache__", ".pytest_cache", ".mypy_cache"}
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        for dirpath, dirnames, filenames in os.walk(root):
+            dirnames[:] = sorted(d for d in dirnames if d not in skip_dirs)
+            for filename in sorted(filenames):
+                if (
+                    filename == "ration-crosscheck.zip"
+                    or filename.startswith("captcha_")
+                    or filename == "results.csv"
+                ):
+                    continue
+                full = os.path.join(dirpath, filename)
+                zf.write(full, os.path.relpath(full, root))
+    return Response(
+        buf.getvalue(),
+        mimetype="application/zip",
+        headers={"Content-Disposition": "attachment; filename=ration-crosscheck.zip"},
+    )
+
+
+@app.post("/api/start")
+def start():
+    payload = request.get_json(silent=True) or {}
+    numbers = payload.get("numbers") or []
+    if isinstance(numbers, str):
+        numbers = parse_rc_numbers(numbers)
+    numbers = [str(n).strip() for n in numbers if str(n).strip()]
+    mode = payload.get("mode", "manual")
+    captcha_text = (payload.get("captcha_text") or "1234").strip() or "1234"
+
+    if mode == "demo":
+        rows = demo_results()
+        wanted = set(numbers)
+        picked = [r for r in rows if not wanted or r["rc_number"] in wanted] or rows
+        job_id = _register_job("demo", [r["rc_number"] for r in picked])
+        JOBS[job_id]["results"] = picked
+        JOBS[job_id]["index"] = len(picked)
+        JOBS[job_id]["status"] = "done"
+        return jsonify(job_id=job_id, done=True, results=picked)
+
+    if not numbers:
+        return jsonify(error="Paste or upload at least one ration card number first."), 400
+
+    if mode in ("text", "ocr") and _batch_running():
+        return jsonify(error="Another batch check is already running - wait for it to finish, then start yours."), 409
+
+    job_id = _register_job(mode, numbers)
+    job = JOBS[job_id]
+    if mode in ("text", "ocr"):
+        # Whole-list runs happen in a background thread; the page polls
+        # GET /api/jobs/<id> for progress (a 237-card list takes minutes).
+        threading.Thread(
+            target=_run_job_thread, args=(job_id, mode, captcha_text), daemon=True
+        ).start()
+        return jsonify(job_id=job_id, pending=True, status="running",
+                       total=len(numbers), done_count=0, results=[])
+    job["status"] = "manual"
+    try:
+        out = _advance(job)
+        out["job_id"] = job_id
+        return jsonify(out)
+    except EposError as exc:
+        return jsonify(error=str(exc), results=job["results"]), 502
+
+
+@app.post("/api/upload")
+def upload_file():
+    """Whole-file flow: upload PDF/TXT/CSV -> extract RC numbers -> check.
+
+    Form fields: file=<upload>, mode=manual|text|ocr|demo, captcha_text.
+    manual/demo: extraction only - numbers are returned for the page to
+    load into the manual step-by-step flow. text/ocr: extraction plus a
+    background batch check; poll /api/jobs/<job_id>, then export the
+    result file (CSV/XLSX) from that job.
+    """
+    upload = request.files.get("file")
+    if upload is None or not upload.filename:
+        return jsonify(error="Choose a file first (PDF index, .txt or .csv)."), 400
+    mode = (request.form.get("mode") or "manual").strip()
+    captcha_text = (request.form.get("captcha_text") or "1234").strip() or "1234"
+    data = upload.read()
+    extracted = extract_from_upload(upload.filename, data)
+    numbers = extracted["numbers"]
+    if not numbers:
+        detail = " ".join(extracted["warnings"])
+        return jsonify(error=f"No ration card numbers found in '{upload.filename}'. {detail}"), 400
+
+    base = {
+        "file_name": upload.filename,
+        "count": len(numbers),
+        "numbers": numbers,
+        "method": extracted["method"],
+        "warnings": extracted["warnings"],
+        "with_names": len(extracted["source_rows"]),
+    }
+    if mode not in ("text", "ocr"):
+        return jsonify(extracted_only=True, **base)
+    if _batch_running():
+        return jsonify(error="Another batch check is already running - wait for it to finish, then upload again."), 409
+    job_id = _register_job(mode, numbers, source_rows=extracted["source_rows"])
+    threading.Thread(
+        target=_run_job_thread, args=(job_id, mode, captcha_text), daemon=True
+    ).start()
+    return jsonify(extracted_only=False, pending=True, job_id=job_id,
+                   status="running", total=len(numbers), **base)
+
+
+@app.get("/api/jobs/<job_id>")
+def job_status(job_id: str):
+    job = JOBS.get(job_id)
+    if job is None:
+        return jsonify(error="Session expired - please start again."), 404
+    return jsonify(_job_payload(job, job_id))
+
+
+@app.post("/api/captcha")
+def submit_captcha():
+    payload = request.get_json(silent=True) or {}
+    job = JOBS.get(payload.get("job_id", ""))
+    if job is None:
+        return jsonify(error="Session expired - please Start again."), 400
+    rc = job["queue"][job["index"]]
+    captcha_text = (payload.get("captcha_text") or "").strip()
+    if not captcha_text:
+        return jsonify(error="Type the captcha shown in the image first."), 400
+    try:
+        status, parsed = job["client"].submit(rc, captcha_text)
+        if status == "captcha_failed":
+            job["attempts"] += 1
+            challenge = job["client"].fetch_captcha()
+            return jsonify(
+                status="captcha_failed", done=False, current_rc=rc,
+                index=job["index"], total=len(job["queue"]),
+                captcha_image=_data_uri(challenge), attempts=job["attempts"],
+                message="Wrong captcha - type the fresh image shown now.",
+                results=job["results"],
+            )
+        result = evaluate(parsed, source="live")
+    except EposError as exc:
+        return jsonify(error=str(exc), results=job["results"]), 502
+
+    job["results"].append(result)
+    job["index"] += 1
+    human_delay(0.5)
+    try:
+        out = _advance(job)
+    except EposError as exc:
+        return jsonify(error=str(exc), results=job["results"], done=False), 502
+    out.update(status=status, last_result=result)
+    return jsonify(out)
+
+
+@app.post("/api/skip")
+def skip():
+    payload = request.get_json(silent=True) or {}
+    job = JOBS.get(payload.get("job_id", ""))
+    if job is None:
+        return jsonify(error="Session expired - please Start again."), 400
+    rc = job["queue"][job["index"]]
+    job["results"].append(_placeholder(
+        rc, "MANUAL_CHECK", "Skipped", "Skipped by user - not checked."))
+    job["index"] += 1
+    try:
+        return jsonify(_advance(job))
+    except EposError as exc:
+        return jsonify(error=str(exc), results=job["results"], done=False), 502
+
+
+@app.post("/api/refresh")
+def refresh():
+    payload = request.get_json(silent=True) or {}
+    job = JOBS.get(payload.get("job_id", ""))
+    if job is None:
+        return jsonify(error="Session expired - please Start again."), 400
+    try:
+        job["client"].open_form()
+        challenge = job["client"].fetch_captcha()
+    except EposError as exc:
+        return jsonify(error=str(exc)), 502
+    return jsonify(captcha_image=_data_uri(challenge),
+                   current_rc=job["queue"][job["index"]])
+
+
+def results_to_rows(rows: list[dict], source_rows: dict | None = None):
+    """(header, data rows) for the result file; shared by CSV + Excel.
+
+    source_rows (from an uploaded PDF index) adds S.No + Family Head
+    columns so the result file ties back to the uploaded whole file.
+    """
+    commodities: list[str] = []
+    for r in rows:
+        for c in r.get("commodities", []):
+            if c["name"] not in commodities:
+                commodities.append(c["name"])
+    header = ["RC Number"]
+    if source_rows:
+        header += ["File S.No", "Family Head (file)"]
+    header += ["District", "Taluk", "FPS Id", "Scheme", "Members",
+               "Member Names", "Expected Columns", "Column Check", "Missing Columns",
+               "Extra Columns", "Auth Status", "Auth Detail", "Verdict", "Summary"]
+    for name in commodities:
+        header += [f"{name} Entitled (kg)", f"{name} Availed (kg)", f"{name} Status"]
+    data = []
+    for r in rows:
+        src = (source_rows or {}).get(r.get("rc_number") or "", {})
+        by_name = {c["name"]: c for c in r.get("commodities", [])}
+        row = [r.get("rc_number") or ""]
+        if source_rows:
+            row += [src.get("s_no", ""), src.get("family_head", "")]
+        row += [
+            r.get("district") or "", r.get("taluk") or "", r.get("fps_id") or "",
+            r.get("scheme") or "", r.get("member_count") or 0,
+            "; ".join(m.get("name", "") for m in r.get("members", [])),
+            "; ".join(r.get("expected_commodities", [])),
+            r.get("column_status") or "", "; ".join(r.get("missing_columns", [])),
+            "; ".join(r.get("extra_columns", [])),
+            r.get("auth_status") or "", r.get("auth_detail") or "",
+            r.get("verdict_label") or "", r.get("summary") or "",
+        ]
+        for name in commodities:
+            c = by_name.get(name)
+            row += [c.get("entitled") if c else "", c.get("availed") if c else "",
+                    c.get("status") if c else ""]
+        data.append(row)
+    return header, data
+
+
+def results_to_csv(rows: list[dict], source_rows: dict | None = None) -> str:
+    header, data = results_to_rows(rows, source_rows)
+    out = io.StringIO()
+    writer = csv.writer(out)
+    writer.writerow(header)
+    writer.writerows(data)
+    return out.getvalue()
+
+
+def results_to_xlsx(rows: list[dict], source_rows: dict | None = None) -> bytes:
+    from openpyxl import Workbook
+    from openpyxl.styles import Font, PatternFill
+    from openpyxl.utils import get_column_letter
+
+    header, data = results_to_rows(rows, source_rows)
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Cross-Check Results"
+    ws.append(header)
+    for cell in ws[1]:
+        cell.font = Font(bold=True, color="FFFFFF")
+        cell.fill = PatternFill("solid", fgColor="7A4416")
+    for row in data:
+        ws.append(row)
+    ws.freeze_panes = "A2"
+    for idx, title in enumerate(header, 1):
+        width = max(len(title) + 2, 12)
+        for row in data[:200]:
+            width = max(width, min(45, len(str(row[idx - 1])) + 2))
+        ws.column_dimensions[get_column_letter(idx)].width = width
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
+def _job_for_export():
+    job = JOBS.get(request.args.get("job_id", ""))
+    if job is None:
+        return None, (jsonify(error="No results to export - run a check first."), 400)
+    return job, None
+
+
+@app.get("/api/export.csv")
+def export_csv():
+    job, error = _job_for_export()
+    if error:
+        return error
+    return Response(
+        results_to_csv(job["results"], job.get("source_rows") or None),
+        mimetype="text/csv",
+        headers={"Content-Disposition": "attachment; filename=ration_crosscheck.csv"},
+    )
+
+
+@app.get("/api/export.xlsx")
+def export_xlsx():
+    job, error = _job_for_export()
+    if error:
+        return error
+    return Response(
+        results_to_xlsx(job["results"], job.get("source_rows") or None),
+        mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": "attachment; filename=ration_crosscheck.xlsx"},
+    )
+
+
+if __name__ == "__main__":
+    port = int(os.environ.get("PORT", "5000"))
+    print(f"Ration Biometric Cross-Check running at http://localhost:{port}")
+    app.run(host="0.0.0.0", port=port, threaded=True)

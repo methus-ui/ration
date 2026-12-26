@@ -1,0 +1,280 @@
+"""HTTP client for https://epos.jk.gov.in/SRC_Trans_Int
+
+The portal page contains a small form: ration-card number + a captcha
+image + Submit. Field names are discovered from the served HTML (the
+client does not hard-code NIC field names), hidden fields such as
+ASP.NET view-state tokens are carried through, and the same
+``requests.Session`` is kept so the captcha stays bound to the session
+that fetched its image.
+
+Captcha handling strategies:
+  * ``text``   - submit a fixed/auto text (some deployments do not
+                 strictly validate). Default try: ``1234``.
+  * ``ocr``    - solve the image with Tesseract when available.
+  * ``manual`` - the caller shows the image to a human and types it
+                 back (this always works; see README).
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import time
+from dataclasses import dataclass, field
+from urllib.parse import urljoin
+
+import requests
+from bs4 import BeautifulSoup
+
+from .parser import parse_result_html
+
+DEFAULT_URL = "https://epos.jk.gov.in/SRC_Trans_Int"
+USER_AGENT = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/124.0 Safari/537.36"
+)
+
+
+class EposError(Exception):
+    """Network/portal unreachable errors with a user-friendly message."""
+
+
+@dataclass
+class CaptchaChallenge:
+    image_bytes: bytes
+    content_type: str = "image/png"
+
+
+@dataclass
+class FormInfo:
+    action_url: str = ""
+    method: str = "POST"
+    fields: dict = field(default_factory=dict)  # hidden/default inputs
+    rc_field: str = ""
+    captcha_field: str = ""
+    captcha_img_url: str = ""
+    submit_field: str = ""
+    submit_value: str = ""
+    extra_fields: dict = field(default_factory=dict)  # month/year selects etc.
+
+
+def _field_name(el) -> str:
+    return (el.get("name") or el.get("id") or "").strip()
+
+
+def discover_form(html: str, page_url: str) -> FormInfo:
+    """Find the RC+captcha form in a page and guess each field's role."""
+    soup = BeautifulSoup(html, "lxml") if _has_lxml() else BeautifulSoup(html, "html.parser")
+    forms = soup.find_all("form")
+    chosen = None
+    for form in forms:
+        names = " ".join(_field_name(i).lower() for i in form.find_all("input"))
+        if "captcha" in names or form.find("img", src=re.compile("captcha", re.I)):
+            chosen = form
+            break
+    if chosen is None and forms:
+        chosen = forms[0]
+    if chosen is None:
+        raise EposError("Could not find the search form on the portal page.")
+
+    info = FormInfo()
+    info.action_url = urljoin(page_url, chosen.get("action") or page_url)
+    info.method = (chosen.get("method") or "POST").upper()
+
+    text_like = []
+    for el in chosen.find_all("input"):
+        name = _field_name(el)
+        if not name:
+            continue
+        itype = (el.get("type") or "text").lower()
+        lname = name.lower()
+        if itype in ("submit", "button", "image"):
+            if not info.submit_field:
+                info.submit_field, info.submit_value = name, el.get("value") or ""
+            continue
+        if itype in ("hidden", "checkbox", "radio"):
+            if itype == "hidden":
+                info.fields[name] = el.get("value") or ""
+            continue
+        # visible text-like inputs, in page order
+        text_like.append(name)
+        if "captcha" in lname and not info.captcha_field:
+            info.captcha_field = name
+        elif any(k in lname for k in ("ration", "rc_no", "rcno", "rcnumber", "rc_number", "cardno", "card_no", "src")) and not info.rc_field:
+            info.rc_field = name
+        info.fields.setdefault(name, el.get("value") or "")
+
+    if not info.rc_field and text_like:
+        info.rc_field = next((n for n in text_like if n != info.captcha_field), text_like[0])
+    if not info.captcha_field:
+        rest = [n for n in text_like if n != info.rc_field]
+        info.captcha_field = rest[0] if rest else ""
+
+    for sel in chosen.find_all("select"):
+        name = _field_name(sel)
+        if not name:
+            continue
+        opt = sel.find("option", selected=True) or sel.find("option")
+        if opt is not None:
+            info.extra_fields[name] = opt.get("value") or opt.get_text(strip=True)
+
+    # Captcha image: prefer src/id/alt mentioning captcha, else the img
+    # nearest the captcha input, else any img inside the form.
+    img = chosen.find("img", src=re.compile("captcha", re.I)) or chosen.find(
+        "img", id=re.compile("captcha", re.I)
+    )
+    if img is None:
+        for candidate in chosen.find_all("img"):
+            blob = " ".join(str(candidate.get(a) or "") for a in ("src", "id", "alt", "class")).lower()
+            if "captcha" in blob:
+                img = candidate
+                break
+    if img is not None and img.get("src"):
+        info.captcha_img_url = urljoin(page_url, img["src"])
+    return info
+
+
+def _has_lxml() -> bool:
+    try:
+        import lxml  # noqa: F401
+        return True
+    except Exception:
+        return False
+
+
+class EposClient:
+    """One session against SRC_Trans_Int (one captcha flow at a time)."""
+
+    def __init__(self, base_url: str | None = None, timeout: float = 30.0):
+        self.base_url = base_url or os.environ.get("EPOS_URL", DEFAULT_URL)
+        self.timeout = timeout
+        self.session = requests.Session()
+        self.session.headers.update(
+            {"User-Agent": USER_AGENT, "Accept-Language": "en-IN,en;q=0.9"}
+        )
+        self.form: FormInfo | None = None
+        self._verify_fallback_warned = False
+
+    # -- low level request with govt-SSL fallback -----------------------
+    def _unreachable(self, exc: Exception) -> EposError:
+        detail = str(exc)
+        tls_closed = any(
+            marker in detail
+            for marker in (
+                "SSLZeroReturnError",
+                "connection has been closed (EOF)",
+                "EOF occurred in violation",
+                "TLS/SSL connection has been closed",
+            )
+        )
+        if tls_closed:
+            # Signature of a hosting/sandbox firewall dropping the NIC
+            # connection (this hosted preview does exactly this) — the
+            # user's own internet is normally fine.
+            return EposError(
+                "This app's server could not connect to epos.jk.gov.in — the "
+                "connection was closed during the TLS handshake. That means "
+                "the network this app is running on blocks NIC/government "
+                "sites (the hosted preview does this; your own internet is "
+                "likely fine). FIX: download the app (Download button on "
+                "this page) and run it on your PC with run.bat, where the "
+                "site opens in your browser. If you ARE on your PC, try "
+                "another network, or switch off VPN / antivirus HTTPS "
+                "scanning, then try again."
+            )
+        return EposError(
+            "Could not reach epos.jk.gov.in from the machine running this "
+            "app. Check that the site opens in a browser on that machine, "
+            "then try again. "
+            f"({exc.__class__.__name__})"
+        )
+
+    def _request(self, method: str, url: str, **kwargs):
+        kwargs.setdefault("timeout", self.timeout)
+        try:
+            return self.session.request(method, url, verify=True, **kwargs)
+        except requests.exceptions.SSLError:
+            # Some NIC certificates fail on user machines; retry once
+            # without verification rather than failing the whole check.
+            try:
+                resp = self.session.request(method, url, verify=False, **kwargs)
+                self._verify_fallback_warned = True
+                return resp
+            except requests.exceptions.RequestException as exc:
+                raise self._unreachable(exc) from exc
+        except requests.exceptions.RequestException as exc:
+            raise self._unreachable(exc) from exc
+
+    @staticmethod
+    def _ensure_ok(resp) -> None:
+        if resp.status_code >= 400:
+            raise EposError(
+                f"The portal returned HTTP {resp.status_code} for {resp.url}. "
+                "The site may be down or busy - please try again in a few minutes."
+            )
+
+    # -- flow ------------------------------------------------------------
+    def open_form(self) -> FormInfo:
+        resp = self._request("GET", self.base_url)
+        self._ensure_ok(resp)
+        self.form = discover_form(resp.text, self.base_url)
+        return self.form
+
+    def fetch_captcha(self) -> CaptchaChallenge:
+        if self.form is None:
+            self.open_form()
+        url = self.form.captcha_img_url
+        if not url:
+            raise EposError(
+                "No captcha image found on the portal form. The portal layout "
+                "may have changed - please open SRC_Trans_Int in your browser."
+            )
+        resp = self._request("GET", url, headers={"Referer": self.base_url})
+        self._ensure_ok(resp)
+        return CaptchaChallenge(
+            image_bytes=resp.content,
+            content_type=resp.headers.get("Content-Type", "image/png").split(";")[0],
+        )
+
+    def submit(self, rc_number: str, captcha_text: str) -> tuple[str, object]:
+        """Submit one RC number. Returns (status, ParsedResult).
+
+        status is 'ok', 'captcha_failed' or 'not_found'. On
+        'captcha_failed' call fetch_captcha() again for a fresh image.
+        """
+        if self.form is None:
+            self.open_form()
+        data = dict(self.form.fields)
+        data.update(self.form.extra_fields)
+        if self.form.rc_field:
+            data[self.form.rc_field] = rc_number
+        if self.form.captcha_field:
+            data[self.form.captcha_field] = captcha_text
+        if self.form.submit_field:
+            data[self.form.submit_field] = self.form.submit_value
+        if self.form.method == "GET":
+            resp = self._request("GET", self.form.action_url, params=data)
+        else:
+            resp = self._request(
+                "POST", self.form.action_url, data=data,
+                headers={"Referer": self.base_url},
+            )
+        self._ensure_ok(resp)
+        parsed = parse_result_html(resp.text, rc_number_hint=rc_number)
+        if parsed.captcha_error:
+            # Portal bounced us back to a fresh form; rediscover it so the
+            # next captcha image/fields are current.
+            try:
+                self.form = discover_form(resp.text, self.base_url)
+            except EposError:
+                pass
+            return "captcha_failed", parsed
+        if not parsed.found:
+            return "not_found", parsed
+        return "ok", parsed
+
+
+def human_delay(seconds: float = 1.0):
+    """Small pause between portal hits (be polite to the NIC server)."""
+    if seconds > 0:
+        time.sleep(seconds)

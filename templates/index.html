@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Ration Card Biometric Cross-Check — J&K ePOS</title>
+<link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}" />
+</head>
+<body>
+<header class="topbar">
+  <div class="wrap">
+    <h1>Ration Card Biometric Cross-Check</h1>
+    <p>J&amp;K ePOS <code>SRC_Trans_Int</code> &middot; checks biometric success + Atta / PMF Rice / FRice lifted against entitlement</p>
+  </div>
+</header>
+
+<main class="wrap">
+  <!-- ======================= INPUT ======================= -->
+  <section class="card" id="inputCard">
+    <div id="netBanner" class="netbanner" hidden></div>
+    <h2>1. Ration card numbers</h2>
+    <p class="hint">Paste numbers (one per line or comma separated), <strong>or upload a whole file</strong> —
+       a PDF index like <code>INDEX YARIGUND.pdf</code>, a <code>.txt</code> or a <code>.csv</code> list.
+       The software extracts only the ration card numbers from your file itself (you can also drag &amp; drop the file onto this box).
+       Leading zero matters — e.g. <code>011000250386</code>.</p>
+    <textarea id="numbers" rows="5" placeholder="011000250386&#10;011000250092&#10;..."></textarea>
+    <div class="row">
+      <label class="filebtn">⬆ Upload whole file (PDF / TXT / CSV)
+        <input type="file" id="fileInput" accept=".pdf,.txt,.csv,application/pdf,text/plain" hidden />
+      </label>
+      <button type="button" class="ghost" id="sampleBtn">Load sample numbers</button>
+      <span id="countLabel" class="hint"></span>
+    </div>
+
+    <h2>2. Captcha mode</h2>
+    <div class="modes">
+      <label><input type="radio" name="mode" value="manual" checked />
+        <span><strong>Manual captcha (recommended)</strong><small>Portal image is shown; you type it. Always works.</small></span></label>
+      <label><input type="radio" name="mode" value="text" />
+        <span><strong>Auto text</strong><small>Submit a fixed text as captcha (tries if portal accepts it).</small></span></label>
+      <label><input type="radio" name="mode" value="ocr" />
+        <span><strong>Auto OCR</strong><small>Read captcha image automatically (<span id="ocrState">checking…</span>).</small></span></label>
+      <label><input type="radio" name="mode" value="demo" />
+        <span><strong>Demo — no internet</strong><small>Screenshot example (011000250386) + sample cases.</small></span></label>
+    </div>
+    <div class="row" id="autoTextRow" hidden>
+      <label for="autoCaptcha">Captcha text to auto-submit:</label>
+      <input id="autoCaptcha" value="1234" size="10" />
+    </div>
+    <p class="hint" id="modeHint">Manual mode: numbers are checked one by one. For each number the portal captcha image appears below — type it, press Submit Captcha.</p>
+
+    <div class="row">
+      <button type="button" class="primary" id="startBtn">Start Cross-Check</button>
+      <button type="button" class="ghost" id="demoBtn">▶ Preview Demo Results</button>
+      <button type="button" class="ghost" id="exportBtn" disabled>⬇ Result CSV</button>
+      <button type="button" class="ghost" id="exportXlsxBtn" disabled>⬇ Result Excel</button>
+      <a class="filebtn" href="/api/download.zip" title="Download the full app and run it on your PC with run.bat">⬇ Download App (run on your PC)</a>
+    </div>
+    <p id="errorBox" class="error" hidden></p>
+  </section>
+
+  <!-- ======================= CAPTCHA ======================= -->
+  <section class="card" id="captchaCard" hidden>
+    <h2>Captcha for RC <span id="currentRc" class="rcbig"></span></h2>
+    <p class="hint"><span id="progressLabel"></span> &middot; <span id="attemptsLabel"></span></p>
+    <div class="progress"><div id="progressBar"></div></div>
+    <div class="captchaRow">
+      <img id="captchaImg" alt="Captcha image from ePOS portal" />
+      <div>
+        <label for="captchaInput">Type the captcha exactly as shown:</label>
+        <input id="captchaInput" autocomplete="off" placeholder="Enter Captcha" />
+        <div class="row">
+          <button type="button" class="primary" id="captchaBtn">Submit Captcha</button>
+          <button type="button" class="ghost" id="refreshBtn">New image</button>
+          <button type="button" class="ghost danger" id="skipBtn">Skip this RC</button>
+        </div>
+        <p id="captchaMsg" class="hint warn"></p>
+      </div>
+    </div>
+  </section>
+
+  <!-- ======================= RESULTS ======================= -->
+  <section class="card" id="resultsCard" hidden>
+    <h2>3. Cross-check results</h2>
+    <div id="batchProgressWrap" hidden>
+      <p class="hint" id="batchStatus"></p>
+      <div class="progress"><div id="batchBar"></div></div>
+    </div>
+    <div class="stats" id="stats"></div>
+    <div id="results"></div>
+  </section>
+
+  <section class="card ruled">
+    <h2>How the checking works</h2>
+    <ul>
+      <li><strong>7 or fewer members</strong> → must have 3 columns: <strong>Atta</strong>, <strong>PMF Rice</strong>, <strong>FRice</strong> — if any column is missing the card is <strong>Not Done</strong>.</li>
+      <li><strong>More than 7 members</strong> → must have exactly 2 columns: <strong>Atta</strong> and <strong>FRice</strong> — then it is OK.</li>
+      <li>For every card the software compares the portal&rsquo;s <em>Entitlement</em> table with
+          <em>Transaction Details → Avail.Commodity</em>, and confirms the <em>Authentications</em> table
+          shows Error Code <code>100 / Success</code>.</li>
+      <li><strong>Biometric Success</strong> = authentication succeeded <em>and</em> every entitled commodity was fully lifted.
+          <strong>Partial</strong> = biometric OK but some commodity is pending/short.</li>
+    </ul>
+  </section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <small>Unofficial helper. Data comes live from epos.jk.gov.in (Food, Civil Supplies &amp; Consumer Affairs Dept., J&amp;K)
+    when run on your own machine. Demo results are sample data only.
+    Designed &amp; Developed for local FPS cross-check use.</small>
+  </div>
+</footer>
+<script src="{{ url_for('static', filename='app.js') }}"></script>
+</body>
+</html>
