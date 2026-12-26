@@ -37,23 +37,25 @@ def test_ui_has_no_demo_controls():
         assert token not in js
 
 
-def test_check_service_button_mobile_short_output():
+def test_check_service_button_desktop_full_steps():
     html = _read("templates/index.html")
     js = _read("static/app.js")
     assert ">Check service</button>" in html
     assert "Check NIC site health" not in html
-    assert "Service not reachable" in js and "Service reachable" in js
-    assert 'matchMedia("(max-width: 880px)")' in js
+    assert "Checking portal step by step" in js
 
 
-def test_mobile_menu_service_button_and_checking_spinner():
+def test_no_check_service_on_mobile_and_checking_spinner():
     html = _read("templates/index.html")
     css = _read("static/style.css")
     js = _read("static/app.js")
-    assert 'id="mobileServiceBtn"' in html
-    assert ".mobile-menu-btn" in css and "#siteHealthBtn" in css
-    assert '["HEALTHY", "DEGRADED"].includes' in js
-    assert "/api/health?fresh=1" not in js.split("async function runSiteHealth")[1]
+    # No Check service anywhere on mobile: no menu button, panel button
+    # hidden <=880px, no mobile trigger in the network banner.
+    assert "mobileServiceBtn" not in html and "mobileServiceBtn" not in js
+    assert ".mobile-menu-btn" not in css
+    assert "#siteHealthBtn { display: none; }" in css
+    assert "sitehealth-trigger" in js  # desktop banner trigger remains
+    # Checking loader stays advanced: spinner + shimmer progress.
     assert 'id="batchSpinner"' in html
     assert ".spinner" in css and "progressSlide" in css
     assert "batchSpinner" in js

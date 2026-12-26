@@ -341,13 +341,6 @@ button, a, summary, .chip { touch-action: manipulation; -webkit-tap-highlight-co
 }
 
 /* mobile menu service button + advanced checking loader */
-.mobile-menu-btn {
-  font: inherit; font-weight: 600; font-size: .95rem; color: #dbe7f0;
-  background: transparent; border: 0; border-radius: 9px; padding: 13px 14px;
-  min-height: 48px; display: flex; align-items: center; width: 100%;
-  cursor: pointer; text-align: left;
-}
-.mobile-menu-btn:hover, .mobile-menu-btn:focus { background: rgba(255,255,255,.09); color: #fff; }
 @media (max-width: 880px) { #siteHealthBtn { display: none; } }
 .checking-now { display: flex; gap: 11px; align-items: flex-start; }
 .checking-now .hint { margin-top: 1px; }

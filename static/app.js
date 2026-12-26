@@ -83,10 +83,6 @@ if (menuBtn && mobileMenu) {
   const mq = window.matchMedia("(max-width: 1100px)");
   if (mq.addEventListener) mq.addEventListener("change", (e) => { if (!e.matches) setMenu(false); });
 }
-const mobileServiceBtn = $("mobileServiceBtn");
-if (mobileServiceBtn) {
-  mobileServiceBtn.addEventListener("click", () => { setMenu(false); runSiteHealth(); });
-}
 function renderNetBanner(h) {
   const banner = document.getElementById("netBanner");
   if (!banner) return;
@@ -96,7 +92,9 @@ function renderNetBanner(h) {
     banner.innerHTML =
       "<strong>NIC site did not answer this machine right now</strong> " +
       `(probe: ${escapeHtml(h.epos_probe || "failed")}). ${escapeHtml(h.epos_hint || "")} ` +
-      '<button type="button" class="ghost sitehealth-trigger" style="padding:4px 10px">Check service</button>';
+      (window.matchMedia("(max-width: 880px)").matches
+        ? ""
+        : '<button type="button" class="ghost sitehealth-trigger" style="padding:4px 10px">Check service</button>');
     const btn = banner.querySelector(".sitehealth-trigger");
     if (btn) btn.addEventListener("click", runSiteHealth);
   } else if (h.epos_reachable === true) {
@@ -123,32 +121,12 @@ async function runSiteHealth() {
   panel.scrollIntoView({ behavior: "smooth", block: "nearest" });
   btn.disabled = true;
   const oldLabel = btn.textContent;
-  const isMobile = window.matchMedia("(max-width: 880px)").matches;
-  btn.textContent = isMobile ? "Checking service…" : "Checking… (up to ~30s if portal is slow)";
-  verdictEl.innerHTML = isMobile
-    ? "Checking service…"
-    : "Checking portal step by step: DNS → connection → page → form → captcha…";
+  btn.textContent = "Checking… (up to ~30s if portal is slow)";
+  verdictEl.innerHTML = "Checking portal step by step: DNS → connection → page → form → captcha…";
   stepsEl.innerHTML = "";
   guidanceEl.textContent = "";
   copyBtn.hidden = true;
   try {
-    if (isMobile) {
-      // Mobile: short answer only, but judge reachability with the full
-      // browser-aware site-health verdict underneath. The quick HTTP
-      // probe alone is blocked by NIC (404) even when the real browser
-      // - and card checking - works fine, giving a false negative.
-      let reachable = false;
-      try {
-        const resp = await fetch("/api/site-health");
-        const data = await resp.json().catch(() => ({}));
-        reachable = resp.ok && ["HEALTHY", "DEGRADED"].includes(data.verdict);
-      } catch (_) { reachable = false; }
-      verdictEl.innerHTML = `<span class="badge ${reachable ? "SUCCESS" : "FAILED"}" style="margin:0">${reachable ? "Service reachable" : "Service not reachable"}</span>`;
-      stepsEl.innerHTML = "";
-      guidanceEl.textContent = reachable ? "" : "Open this page on PC for full error steps.";
-      if (reachable) renderNetBanner({ epos_reachable: true });
-      return;
-    }
     const resp = await fetch("/api/site-health");
     const data = await resp.json().catch(() => ({}));
     if (!resp.ok) throw new Error(data.error || `Health check failed (${resp.status})`);
