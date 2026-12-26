@@ -103,3 +103,26 @@ Suggested build order: **#3 + #4 + #5 first (quick wins), then #1 + #2 (the paid
 - Unofficial local helper; the portal remains the final record.
 - Works on the shop's own PC/phone; no data leaves the shop.
 - Portal changes happen — updates/support are part of the paid plan.
+
+## 5. Date changes & next month — what works, what won't
+
+Audited in code: there is **no hardcoded date/month anywhere in the live
+checking path**. The only calendar use is `_page_month_year()` in
+`browser_client.py`, which sends today's month/year to the portal — exactly
+like the portal's own page. Verdict logic never compares dates.
+
+| Situation | What happens | What you do |
+|---|---|---|
+| Date changes 26 → 27 (same month) | **Nothing changes in the app.** No day-based logic exists. Portal-side only: if NIC closes the month's lifting near month-end (~25–27th in some months), new lifting/authentications may stop, but already-lifted cards still show Done. | Finish the main run and download reports by about the 26th–27th. After that, treat the pending list as final for the month. |
+| Month changes (1 Jan 2027) | Portal shows the **new month only**. December Done cards re-checked in January show **No Transaction** (January not lifted yet) — correct for January, but December proof is gone unless saved. Entitled/Availed reset cleanly (new allocation, full balance). | **Before month-end:** download + print December CSV/Excel/HTML report. Save in a `2026-12` folder. |
+| PC date/time wrong | Directpost sends the PC's month/year. Wrong month → portal returns "No data found" → cards wrongly show Not Found / No Transaction. | Keep Windows date/time correct (auto time ON), especially on the 1st of a month. |
+| 1st-of-month morning | Portal allocation update can lag a few hours; early results may look empty/old. | If 1st-morning results look wrong, wait and re-run later/next day. Check terminal log shows `outcome=ok`. |
+| Months 1–9 (Jan–Sep) | Code sends month unpadded (`1`…`9`) like the portal's own JS. Expected fine. | On first January run, confirm the first card in terminal log: `outcome=ok found=True`. If every card says no-data, tell me — one-line fix in `_page_month_year()`. |
+| App restart / browser profile ageing | Results/jobs live in memory only — restarting loses the current run's export (any date). Persistent browser-profile cookies can expire after weeks; directpost clears cookies each try and the homepage step refreshes the session. | Export before closing the app. If the browser step fails after weeks: close app → delete `.browser-profile` folder → restart. |
+| Same download filenames every month | `ration_crosscheck.csv` etc. overwrite last month's file if saved in the same folder. | Keep monthly folders (`2026-12/`, `2027-01/`…). (Parked history feature #1/#2 would fix this inside the app.) |
+| Demo/test fixture dates (Dec 2026) | Static strings in offline tests/demo data only. | No action. Live outputs unaffected. |
+
+**Works next month with zero changes:** all checking and rules
+(AAY/PHH/NPH), filters/search, filtered downloads, HTML report
+(its generated date-time updates automatically), site-health check.
+There is no licence expiry and no hardcoded year in the app.
