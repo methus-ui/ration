@@ -142,39 +142,57 @@ def _advance(job: dict):
 
 
 def _run_auto(job: dict, solver: str, captcha_text: str) -> dict:
-    """Server-side loop for text/ocr modes over the whole queue."""
+    """Server-side loop for auto modes over the whole queue.
+
+    Strategy per card: random 6-digit first, then OCR the captcha
+    screenshot, then random again. A failing card never aborts the
+    batch: it becomes a MANUAL_CHECK placeholder and the next card
+    continues (browser relaunched if it died).
+    """
     client = job["client"]
     for rc in job["queue"]:
         job["current_rc"] = rc
         done = None
         last_error = ""
-        for _attempt in range(2):
+        if solver == "ocr":
+            strategies = ["ocr", "random", "ocr"]
+        elif solver == "text" and captcha_text and captcha_text != "1234":
+            strategies = ["fixed", "random", "ocr"]
+        else:
+            strategies = ["random", "ocr", "random"]
+        for strat in strategies:
             try:
                 client.open_form()
-                challenge = client.fetch_captcha()
-                if solver == "random":
-                    text = _random6()
-                elif solver == "text":
-                    # Random 6-digit per card unless a fixed text was set
-                    # (the UI default "1234" counts as unset).
-                    text = captcha_text if captcha_text and captcha_text != "1234" else _random6()
-                else:
+                if strat == "ocr":
+                    challenge = client.fetch_captcha()
                     text = try_ocr(challenge.image_bytes) or ""
-                if not text:
-                    last_error = "OCR could not read the captcha image."
-                    break
+                    if not text:
+                        last_error = "OCR could not read the captcha image"
+                        continue
+                elif strat == "fixed":
+                    text = captcha_text
+                else:
+                    text = _random6()
                 status, parsed = client.submit(rc, text)
             except EposError as exc:
-                return {"error": str(exc), "results": job["results"], "done": False}
+                last_error = str(exc)[:180]
+                if "TargetClosed" in str(exc) or "browser has been closed" in str(exc):
+                    try:
+                        client.close()
+                    except Exception:
+                        pass
+                continue
             if status in ("ok", "not_found"):
                 done = evaluate(parsed, source="live")
                 break
-            last_error = "captcha not accepted"
+            last_error = f"captcha not accepted ({strat})"
         if done is None:
             done = _placeholder(
                 rc, "MANUAL_CHECK", "Check Manually",
                 f"Auto captcha could not be accepted ({last_error}). "
-                "Use Manual mode and type the captcha image yourself.",
+                "This portal session validates the captcha image: use Manual "
+                "mode and type it, or install tesseract "
+                "(sudo apt install tesseract-ocr) and use Auto OCR.",
             )
         job["results"].append(done)
         human_delay(0.6)

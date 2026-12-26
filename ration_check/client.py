@@ -386,6 +386,9 @@ class EposClient:
         parsed = urlparse(self.base_url)
         home = f"{parsed.scheme}://{parsed.netloc}/" if parsed.netloc else None
         for candidate in self._candidate_urls():
+            if (self.transport_mode == "auto" and last_resp is not None
+                    and candidate.startswith("http://")):
+                break  # https already 404'd; go straight to browser fallback
             try:
                 # Once an https variant answered (404), don't spend the
                 # full 30s timeout on the trailing http variant before

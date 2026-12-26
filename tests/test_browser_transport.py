@@ -508,8 +508,8 @@ def test_browser_open_form_fast_path_known_url():
     client._page.gotos.clear()
     form2 = asyncio.run(client._open_form())
     assert form2.rc_field
-    # Second open goes straight to the known form URL (no homepage dance)
-    assert client._page.gotos[0] == "https://epos.jk.gov.in/SRC_Trans_Int"
+    # Second open reuses the form already on screen (no navigation at all)
+    assert client._page.gotos == []
 
 
 def test_run_auto_random_solver_uses_random_6digit(monkeypatch):
@@ -553,3 +553,35 @@ def test_run_auto_random_solver_uses_random_6digit(monkeypatch):
 
     run("text", "999888")  # explicit fixed text respected
     assert sent[0] == "999888"
+
+
+def test_run_auto_card_error_does_not_abort_batch(monkeypatch):
+    import app as app_module
+
+    calls = {"n": 0}
+
+    class FlakyClient:
+        def open_form(self):
+            calls["n"] += 1
+            if calls["n"] <= 3:  # first card: every strategy attempt fails
+                raise EposError("No captcha image found on the portal form")
+            return FormInfo(rc_field="rc_no", captcha_field="captcha")
+
+        def fetch_captcha(self):
+            return CaptchaChallenge(image_bytes=b"\x89PNG")
+
+        def submit(self, rc, text):
+            parsed = parse_result_html(_load("sample_result.html"),
+                                        rc_number_hint=rc)
+            return "ok", parsed
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(app_module, "human_delay", lambda s=1.0: None)
+    job = {"client": FlakyClient(), "queue": ["011000250386", "011000250092"],
+           "results": [], "index": 0}
+    out = app_module._run_auto(job, "random", "1234")
+    assert out["done"] and len(job["results"]) == 2
+    assert job["results"][0]["verdict"] == "MANUAL_CHECK"
+    assert job["results"][1]["verdict"] == "SUCCESS"

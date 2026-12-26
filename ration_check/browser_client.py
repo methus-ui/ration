@@ -621,11 +621,11 @@ class BrowserEposClient:
             attempts.append(f"{label} -> {exc.__class__.__name__}: {str(exc)[:140]}")
             return None
         try:
-            await self._page.wait_for_load_state("domcontentloaded", timeout=8000)
+            await self._page.wait_for_load_state("domcontentloaded", timeout=4000)
         except Exception:
             pass
         try:
-            await self._page.wait_for_timeout(600)
+            await self._page.wait_for_timeout(400)
         except Exception:
             pass
         form = await self._try_discover(attempts, snapshot=True)
@@ -847,6 +847,12 @@ class BrowserEposClient:
         parsed = urlparse(self.base_url)
         home = f"{parsed.scheme}://{parsed.netloc}/" if parsed.netloc else None
 
+        # Already on a form page (after a captcha error, or a classic
+        # results page still showing the form): reuse it as-is.
+        form = await self._try_discover()
+        if form is not None:
+            return form
+
         # Fast path (card 2..N): the form URL that worked last time,
         # directly — skips the homepage/menu dance on every card. Falls
         # through to the full flow below if it no longer opens.
@@ -946,6 +952,13 @@ class BrowserEposClient:
             key = self.form.captcha_img_url.split("?")[0].rstrip("/").split("/")[-1]
             if key:
                 selectors.insert(0, f'img[src*="{key}"]')
+        # The SPA may render the captcha image a few seconds after the
+        # form inputs appear; wait for it instead of failing instantly.
+        try:
+            await page.locator(", ".join(selectors)).first.wait_for(
+                state="visible", timeout=8000)
+        except Exception:
+            pass
         for sel in selectors:
             loc = page.locator(sel)
             try:
@@ -953,31 +966,45 @@ class BrowserEposClient:
                     return loc.first
             except Exception:
                 continue
-        # Fallback: tag the <img> nearest the captcha input, then screenshot it.
+        # Fallback: tag the img/canvas nearest the captcha input,
+        # polling briefly while it renders.
         field = self.form.captcha_field if self.form else ""
-        await page.evaluate(
-            """([field]) => {
-                const imgs = [...document.querySelectorAll('img')];
-                let hit = imgs.find(i => /captcha/i.test(
-                    (i.getAttribute('src') || '') + ' ' + i.id + ' ' + i.alt));
-                if (!hit && field) {
-                    let el = document.querySelector('[name="' + field + '"]') || document.getElementById(field);
-                    for (let d = 0; d < 6 && el && !hit; d++) {
-                        el = el.parentElement;
-                        if (el) hit = el.querySelector('img');
+        for _ in range(10):
+            try:
+                tagged = await page.evaluate("""([field]) => {
+                    const inp = document.querySelector('[name="' + field + '"]')
+                        || document.getElementById(field);
+                    const media = [...document.querySelectorAll('img, canvas')];
+                    let hit = media.find(i => /captcha/i.test(
+                        (i.getAttribute('src') || '') + ' ' + i.id + ' ' +
+                        (i.alt || '') + ' ' + (i.className || '')));
+                    if (!hit && inp) {
+                        let el = inp;
+                        for (let d = 0; d < 8 && el && !hit; d++) {
+                            el = el.parentElement;
+                            if (el) hit = el.querySelector('img, canvas');
+                        }
                     }
-                }
-                document.querySelectorAll('[data-epos-captcha]').forEach(e =>
-                    e.removeAttribute('data-epos-captcha'));
-                if (hit) hit.setAttribute('data-epos-captcha', '1');
-                return !!hit;
-            }""",
-            [field],
-        )
-        loc = page.locator('[data-epos-captcha="1"]')
-        if await loc.count() > 0:
-            return loc.first
+                    document.querySelectorAll('[data-epos-captcha]').forEach(e =>
+                        e.removeAttribute('data-epos-captcha'));
+                    if (hit) hit.setAttribute('data-epos-captcha', '1');
+                    return !!hit;
+                }""", [field])
+            except Exception:
+                tagged = False
+            if tagged:
+                loc = page.locator('[data-epos-captcha="1"]')
+                try:
+                    if await loc.count() > 0:
+                        return loc.first
+                except Exception:
+                    pass
+            try:
+                await page.wait_for_timeout(700)
+            except Exception:
+                pass
         return None
+
 
     def fetch_captcha(self) -> CaptchaChallenge:
         return self._call(self._fetch_captcha())
@@ -1008,6 +1035,10 @@ class BrowserEposClient:
             await (await self._field_locator(form.rc_field)).fill(rc_number)
         if form.captcha_field:
             await (await self._field_locator(form.captcha_field)).fill(captcha_text)
+        try:
+            await page.wait_for_timeout(300)
+        except Exception:
+            pass
         # Month/Year selects keep the page's pre-selected values (the
         # current month, as in a normal browser visit).
         submit_loc = None
@@ -1016,16 +1047,34 @@ class BrowserEposClient:
         if submit_loc is None and getattr(self, "_submit_text", ""):
             submit_loc = page.get_by_text(self._submit_text).first
         if submit_loc is None:
-            # Classic forms may use a bare <button>Submit</button> with
-            # no name/type attributes (discover_form only scans inputs).
-            for txt in ("Submit", "Search"):
+            # Prefer real buttons: bare <button>Submit</button> has no
+            # name/type for discover_form to find, and get_by_text can
+            # match a large ancestor container instead of the button.
+            wanted = []
+            if getattr(self, "_submit_text", ""):
+                wanted.append(self._submit_text)
+            wanted += ["Submit", "Search"]
+            for txt in wanted:
                 try:
-                    cand = page.get_by_text(txt).first
+                    cand = page.locator(f'button:has-text("{txt}")').first
                     if await cand.count() > 0:
                         submit_loc = cand
                         break
+                    cand2 = page.locator(
+                        f'input[type="submit"][value*="{txt}" i], '
+                        f'input[type="button"][value*="{txt}" i]').first
+                    if await cand2.count() > 0:
+                        submit_loc = cand2
+                        break
                 except Exception:
                     continue
+            if submit_loc is None:
+                try:
+                    cand = page.get_by_text(wanted[0]).first
+                    if await cand.count() > 0:
+                        submit_loc = cand
+                except Exception:
+                    pass
         if submit_loc is None:
             submit_loc = page.locator(
                 'input[type="submit"], button[type="submit"], button').first
@@ -1047,6 +1096,19 @@ class BrowserEposClient:
         html = await page.content()
         parsed = parse_result_html(html, rc_number_hint=rc_number)
         if parsed.captcha_error:
+            try:
+                dbg = await page.evaluate("""() => ({
+                  url: location.href,
+                  inputs: [...document.querySelectorAll('input')].slice(0, 10)
+                    .map(e => (e.name || e.id || e.type) + '=' +
+                      (/captcha/i.test(e.name + e.id)
+                        ? '<len ' + (e.value || '').length + '>'
+                        : (e.value || '').slice(0, 20))),
+                  text: (document.body?.innerText || '').slice(0, 250)
+                })""")
+                print(f"[browser] captcha rejected on submit: {dbg}", flush=True)
+            except Exception:
+                pass
             try:
                 await self._try_discover()
             except Exception:
