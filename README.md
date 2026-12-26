@@ -206,3 +206,10 @@ S.No 23 is missing in the PDF itself, and page 11 of the PDF is blank).
   cards. For very long lists, run it in batches.
 - No database: results live only in the running page/session and in the CSV
   you export.
+
+## Hosting on Render
+
+A ready Render Blueprint is in [`render.yaml`](render.yaml) — see
+[DEPLOY_RENDER.md](DEPLOY_RENDER.md) for the step-by-step guide and the
+important caveat that live portal checking from a datacenter may be
+blocked by NIC (the shop-PC run remains the reliable way to check cards).

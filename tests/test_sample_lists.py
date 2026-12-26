@@ -88,3 +88,13 @@ def test_fixed_captcha_row_hidden_unless_text_mode():
     # override the hidden attribute and show it for every mode.
     assert "[hidden] { display: none !important; }" in css
     assert 'mode === "text"' in js
+
+
+def test_render_blueprint_present():
+    yml = _read("render.yaml")
+    assert "runtime: python" in yml
+    assert "startCommand: python app.py" in yml
+    assert "healthCheckPath: /api/health" in yml
+    assert "arena/4434ec3e-ration" in yml  # until PR #1 merges to main
+    guide = _read("DEPLOY_RENDER.md")
+    assert "Blueprint" in guide and "datacenter" in guide
