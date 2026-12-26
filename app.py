@@ -25,7 +25,6 @@ import threading
 import time
 import uuid
 import warnings
-import zipfile
 
 import requests
 from flask import Flask, Response, jsonify, render_template, request
@@ -267,8 +266,8 @@ def _probe_hint(exc: Exception | None, detail: str) -> tuple[str, str]:
                                "SSL_ERROR_SYSCALL", "SSLError", "curl: (35)")):
         return "blocked_or_hosted", (
             "This usually means the network running this app blocks NIC/government sites "
-            "(hosted previews do this). If you are seeing this on the hosted preview, download "
-            "the app and run it on your own PC (run.bat on Windows, ./run.sh on Linux). "
+            "(hosted previews do this). Run the app on your own PC instead "
+            "(run.bat on Windows, ./run.sh on Linux). "
             "If you ARE on your own PC: try another network, or switch off VPN / antivirus "
             "HTTPS scanning, then press Retry check."
         )
@@ -360,31 +359,6 @@ def health():
 def site_health():
     """Full step-by-step portal diagnostic behind the UI button."""
     return jsonify(check_site_health())
-
-
-@app.get("/api/download.zip")
-def download_zip():
-    """Whole app as a ZIP, so the user can run it on their own PC."""
-    root = os.path.dirname(os.path.abspath(__file__))
-    skip_dirs = {".venv", ".git", "__pycache__", ".pytest_cache", ".mypy_cache", ".browser-profile"}
-    buf = io.BytesIO()
-    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
-        for dirpath, dirnames, filenames in os.walk(root):
-            dirnames[:] = sorted(d for d in dirnames if d not in skip_dirs)
-            for filename in sorted(filenames):
-                if (
-                    filename == "ration-crosscheck.zip"
-                    or filename.startswith("captcha_")
-                    or filename == "results.csv"
-                ):
-                    continue
-                full = os.path.join(dirpath, filename)
-                zf.write(full, os.path.relpath(full, root))
-    return Response(
-        buf.getvalue(),
-        mimetype="application/zip",
-        headers={"Content-Disposition": "attachment; filename=ration-crosscheck.zip"},
-    )
 
 
 @app.post("/api/start")

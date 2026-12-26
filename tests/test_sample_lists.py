@@ -51,3 +51,12 @@ def test_results_have_search_filter_and_print():
     assert "data-filter" in js and "visibleResults" in js
     assert "window.print" in js
     assert "@media print" in css
+
+
+def test_ui_has_no_download_app_option():
+    """The Download-app (zip) option is removed from UI and backend;
+    result-file downloads (CSV/Excel/HTML report) stay."""
+    html = _read("templates/index.html")
+    assert "/api/download.zip" not in html
+    assert "Download app" not in html
+    assert '@app.get("/api/download.zip")' not in _read("app.py")
