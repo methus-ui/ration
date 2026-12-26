@@ -30,8 +30,10 @@ class StubSession:
         self.headers = {}
         self.fail_captcha = fail_captcha
         self.posts = []
+        self.urls = []
 
     def request(self, method, url, **kwargs):
+        self.urls.append(url)
         if method == "GET" and "captcha_image" in url:
             return FakeResp(content=b"\x89PNG-fake", url=url)
         if method == "GET":
@@ -46,6 +48,8 @@ def test_submit_flow_ok():
     client = EposClient()
     client.session = StubSession()
     client.open_form()
+    # Homepage is visited first (session cookies) before the form page.
+    assert client.session.urls[0].rstrip("/") == "https://epos.jk.gov.in"
     challenge = client.fetch_captcha()
     assert challenge.image_bytes.startswith(b"\x89PNG")
     status, parsed = client.submit("011000250386", "1234")
@@ -78,13 +82,15 @@ def test_open_form_falls_back_to_jsp_variant_on_404():
     assert client.form_url == "https://epos.jk.gov.in/SRC_Trans_Int.jsp"
 
 
-def test_default_url_is_the_jsp_page():
+def test_default_url_is_the_bare_page():
+    # Bare path is the actual page (confirmed in a browser); .jsp and
+    # /smartepos/ variants remain fallbacks in the candidate list.
     from ration_check.client import DEFAULT_URL, candidate_urls
 
-    assert DEFAULT_URL == "https://epos.jk.gov.in/SRC_Trans_Int.jsp"
+    assert DEFAULT_URL == "https://epos.jk.gov.in/SRC_Trans_Int"
     candidates = candidate_urls(DEFAULT_URL)
     assert candidates[0] == DEFAULT_URL
-    # Legacy report pages now also live under the /smartepos/ context.
+    assert "https://epos.jk.gov.in/SRC_Trans_Int.jsp" in candidates
     assert "https://epos.jk.gov.in/smartepos/SRC_Trans_Int.jsp" in candidates
     assert "https://epos.jk.gov.in/smartepos/SRC_Trans_Int" in candidates
 

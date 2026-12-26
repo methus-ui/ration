@@ -29,7 +29,7 @@ import zipfile
 import requests
 from flask import Flask, Response, jsonify, render_template, request
 
-from ration_check.client import DEFAULT_URL, USER_AGENT, EposClient, EposError, human_delay
+from ration_check.client import BROWSER_HEADERS, DEFAULT_URL, EposClient, EposError, human_delay, make_session
 from ration_check.demo import demo_results
 from ration_check.extract import extract_from_upload
 from ration_check.logic import ParsedResult, evaluate
@@ -189,7 +189,7 @@ def _probe_hint(exc: Exception | None, detail: str) -> tuple[str, str]:
             "The NIC portal did not respond within 15 seconds — it is often slow or busy, "
             "especially in daytime. This does not necessarily mean checking will fail: the "
             "checker itself waits up to 30 seconds per request. Try: open "
-            "https://epos.jk.gov.in/SRC_Trans_Int.jsp in your browser tab — if it loads (even "
+            "https://epos.jk.gov.in/SRC_Trans_Int in your browser tab — if it loads (even "
             "slowly), press Retry check and then Start. If the browser also times out, wait "
             "a few minutes and try again, or try another network."
         )
@@ -208,7 +208,7 @@ def _probe_hint(exc: Exception | None, detail: str) -> tuple[str, str]:
         )
     return "connection_failed", (
         "This machine could not connect to epos.jk.gov.in. Check your internet/DNS, and "
-        "test the site in your browser: https://epos.jk.gov.in/SRC_Trans_Int.jsp — if the "
+        "test the site in your browser: https://epos.jk.gov.in/SRC_Trans_Int — if the "
         "browser cannot open it either, try another network, then press Retry check."
     )
 
@@ -223,10 +223,19 @@ def _probe_epos(force: bool = False) -> dict:
     try:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
-            resp = requests.get(
-                url, timeout=15, verify=False, stream=True,
-                headers={"User-Agent": USER_AGENT},
-            )
+            # Browser-like probe: homepage first (session cookie), then
+            # the form URL — scripted requests without this got HTTP 404
+            # where a real browser succeeds.
+            session = make_session()
+            session.headers.update(BROWSER_HEADERS)
+            from urllib.parse import urlparse
+
+            home = f"{urlparse(url).scheme}://{urlparse(url).netloc}/"
+            try:
+                session.get(home, timeout=10, verify=False)
+            except Exception:
+                pass
+            resp = session.get(url, timeout=15, verify=False)
         # 404 means the server answered but this page path was not found —
         # that is NOT a working portal for our checker.
         reachable = resp.status_code < 500 and resp.status_code != 404

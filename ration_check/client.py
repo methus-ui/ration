@@ -1,11 +1,18 @@
-"""HTTP client for https://epos.jk.gov.in/SRC_Trans_Int.jsp
+"""HTTP client for https://epos.jk.gov.in/SRC_Trans_Int
 
 The portal page contains a small form: ration-card number + a captcha
 image + Submit. Field names are discovered from the served HTML (the
 client does not hard-code NIC field names), hidden fields such as
-ASP.NET view-state tokens are carried through, and the same
-``requests.Session`` is kept so the captcha stays bound to the session
-that fetched its image.
+session tokens are carried through, and the same session is kept so
+the captcha stays bound to the session that fetched its image.
+
+Browser-likeness matters: the bare URL works in a real browser but
+returned HTTP 404 to plain ``requests`` from a user's PC (confirmed
+via site-health: DNS/TCP fine, scripted GET 404). The client therefore
+(1) visits the homepage first so the server sets session cookies,
+(2) sends a full Chrome header set, and (3) uses curl-cffi with
+Chrome impersonation when available (TLS/HTTP2 fingerprint), falling
+back to plain ``requests`` otherwise.
 
 Captcha handling strategies:
   * ``text``   - submit a fixed/auto text (some deployments do not
@@ -28,19 +35,18 @@ from bs4 import BeautifulSoup
 
 from .parser import parse_result_html
 
-DEFAULT_URL = "https://epos.jk.gov.in/SRC_Trans_Int.jsp"
+DEFAULT_URL = "https://epos.jk.gov.in/SRC_Trans_Int"
 
 
 def candidate_urls(base_url: str) -> list[str]:
     """Form URL variants to try, in order.
 
-    Portal moves observed on the user's PC (DNS/TCP fine, HTTP 404 on
-    the old root paths): the bare path 404s, ``SRC_Trans_Int.jsp`` is
-    the classic AePDS location, and legacy report pages now also live
-    under the ``/smartepos/`` context (e.g. ``/smartepos/Stock_Register_Int``)
-    after J&K's migration to the SMART-PDS dashboard at the root.
-    Trying all of these lets the checker find the page wherever NIC
-    currently serves it.
+    The bare path is the actual page (confirmed in a browser on the
+    user's PC: Beneficiary Details form + results). The bare/.jsp
+    paths 404 only to non-browser scripted requests, and legacy
+    report pages also exist under the ``/smartepos/`` context
+    (e.g. ``/smartepos/Stock_Register_Int``). Trying all variants lets
+    the checker find the page wherever NIC currently serves it.
     """
     from urllib.parse import urlparse
 
@@ -64,9 +70,37 @@ def candidate_urls(base_url: str) -> list[str]:
         urls.append("https://" + base_url[len("http://"):])
     return list(dict.fromkeys(urls))
 USER_AGENT = (
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/124.0 Safari/537.36"
 )
+
+# Full browser header set — plain requests sends only UA + Accept: */*,
+# which the NIC front server appears to treat as a non-browser (404).
+BROWSER_HEADERS = {
+    "User-Agent": USER_AGENT,
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,"
+              "image/avif,image/webp,*/*;q=0.8",
+    "Accept-Language": "en-IN,en;q=0.9,hi;q=0.8",
+    "sec-ch-ua": '"Chromium";v="124", "Google Chrome";v="124", "Not-A.Brand";v="99"',
+    "sec-ch-ua-mobile": "?0",
+    "sec-ch-ua-platform": '"Linux"',
+    "Sec-Fetch-Dest": "document",
+    "Sec-Fetch-Mode": "navigate",
+    "Sec-Fetch-Site": "none",
+    "Sec-Fetch-User": "?1",
+    "Upgrade-Insecure-Requests": "1",
+}
+
+
+def make_session():
+    """Browser-like session: curl-cffi Chrome impersonation if
+    installed (matches Chrome TLS + HTTP/2 fingerprint), else requests."""
+    try:
+        from curl_cffi import requests as _curl_requests
+
+        return _curl_requests.Session(impersonate="chrome")
+    except Exception:
+        return requests.Session()
 
 
 class EposError(Exception):
@@ -182,13 +216,12 @@ class EposClient:
     def __init__(self, base_url: str | None = None, timeout: float = 30.0):
         self.base_url = base_url or os.environ.get("EPOS_URL", DEFAULT_URL)
         self.timeout = timeout
-        self.session = requests.Session()
-        self.session.headers.update(
-            {"User-Agent": USER_AGENT, "Accept-Language": "en-IN,en;q=0.9"}
-        )
+        self.session = make_session()
+        self.session.headers.update(BROWSER_HEADERS)
         self.form: FormInfo | None = None
         self.form_url: str | None = None  # URL variant that actually worked
         self._verify_fallback_warned = False
+        self._bootstrapped = False
 
     # -- low level request with govt-SSL fallback -----------------------
     def _unreachable(self, exc: Exception) -> EposError:
@@ -221,7 +254,7 @@ class EposClient:
             return EposError(
                 "The NIC portal (epos.jk.gov.in) did not respond in time — it is "
                 "often slow or busy, especially in daytime. Wait a few minutes and "
-                "try again. Quick test: open https://epos.jk.gov.in/SRC_Trans_Int.jsp "
+                "try again. Quick test: open https://epos.jk.gov.in/SRC_Trans_Int "
                 "in your browser; if it also loads very slowly or times out, the "
                 "portal/network is the bottleneck, not this software. "
                 f"({exc.__class__.__name__})"
@@ -233,35 +266,41 @@ class EposClient:
             f"({exc.__class__.__name__})"
         )
 
+    @staticmethod
+    def _is_ssl_error(exc: Exception) -> bool:
+        return "SSL" in exc.__class__.__name__ or "SSL" in str(exc) or "TLS" in str(exc)
+
     def _request(self, method: str, url: str, **kwargs):
+        # Transport may be curl_cffi or requests; their exception types
+        # differ, so classify by name/text instead of one library's types.
         kwargs.setdefault("timeout", self.timeout)
         try:
             return self.session.request(method, url, verify=True, **kwargs)
-        except requests.exceptions.SSLError:
+        except Exception as exc:  # noqa: BLE001 - transport errors become EposError below
+            if not self._is_ssl_error(exc):
+                raise self._unreachable(exc) from exc
             # Some NIC certificates fail on user machines; retry once
             # without verification rather than failing the whole check.
             try:
                 resp = self.session.request(method, url, verify=False, **kwargs)
                 self._verify_fallback_warned = True
                 return resp
-            except requests.exceptions.RequestException as exc:
-                raise self._unreachable(exc) from exc
-        except requests.exceptions.RequestException as exc:
-            raise self._unreachable(exc) from exc
+            except Exception as exc2:  # noqa: BLE001
+                raise self._unreachable(exc2) from exc2
 
     @staticmethod
     def _ensure_ok(resp) -> None:
         if resp.status_code == 404:
             snippet = " ".join((resp.text or "").split())[:200]
             raise EposError(
-                f"The portal returned HTTP 404 for {resp.url} — the NIC server did not "
-                "find this exact page path (this is different from 'site down'). "
-                "Please test in your browser: open that exact URL in a new tab. "
-                "• If the browser also shows 404/not found, the portal path may have "
-                "changed or be temporarily removed — send a screenshot of the browser "
-                "address bar + page. "
-                "• If the browser opens the search form fine, copy the exact URL from "
-                "the address bar and send it to me, and press Retry check in the app. "
+                f"The portal returned HTTP 404 to this software for {resp.url}, even "
+                "though the same URL opens fine in a real browser. That means NIC is "
+                "treating our scripted request differently from a browser. The software "
+                "already visits the homepage first (session cookies), sends full Chrome "
+                "headers, and uses Chrome TLS impersonation when curl-cffi is installed "
+                "(pip install -r requirements.txt). If you still see this: run "
+                "Check NIC Site Health and send its Copy-report text — next step would "
+                "be driving a real Chromium browser. "
                 f"(Server said: {snippet})"
             )
         if resp.status_code >= 400:
@@ -274,10 +313,38 @@ class EposClient:
         return candidate_urls(self.base_url)
 
     # -- flow ------------------------------------------------------------
+    def _bootstrap_homepage(self) -> None:
+        """Visit the portal homepage first, like a browser user would,
+        so the server sets session cookies before the form page. The
+        bare form URL 404s to scripted clients that skip this step
+        (confirmed on a user's PC: works in browser, 404 via requests).
+        Failures are swallowed — the form attempt itself reports errors.
+        """
+        if self._bootstrapped:
+            return
+        self._bootstrapped = True
+        from urllib.parse import urlparse
+
+        parsed = urlparse(self.base_url)
+        if not parsed.netloc:
+            return
+        home = f"{parsed.scheme}://{parsed.netloc}/"
+        try:
+            self._request("GET", home, timeout=min(self.timeout, 15.0))
+        except Exception:
+            pass
+
     def open_form(self) -> FormInfo:
+        self._bootstrap_homepage()
         last_resp = None
+        from urllib.parse import urlparse
+
+        parsed = urlparse(self.base_url)
+        home = f"{parsed.scheme}://{parsed.netloc}/" if parsed.netloc else None
         for candidate in self._candidate_urls():
-            resp = self._request("GET", candidate)
+            resp = self._request(
+                "GET", candidate, headers={"Referer": home} if home else {}
+            )
             if resp.status_code < 400:
                 self.form_url = resp.url or candidate
                 self.form = discover_form(resp.text, self.form_url)
