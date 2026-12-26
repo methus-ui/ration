@@ -70,3 +70,16 @@ def test_no_rules_card_and_tappable_transaction_details():
     assert "Checking rules" not in html
     assert "transaction details" in js.lower() and "txn-details" in js
     assert "touch-action: manipulation" in css
+
+
+def test_branding_no_build_badge_and_mobile_menu():
+    html = _read("templates/index.html")
+    css = _read("static/style.css")
+    js = _read("static/app.js")
+    assert "FPS ePOS Register" in html
+    assert "build-pill" not in html and "footer-build" not in html
+    assert "Build {{" not in html and "Build:" not in html
+    assert 'id="menuBtn"' in html and 'id="mobileMenu"' in html
+    assert "aria-expanded" in html and 'id="howCard"' in html
+    assert ".hamburger" in css and ".mobile-menu" in css
+    assert "setMenu" in js and "matchMedia" in js

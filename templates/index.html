@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>ePOS Cross-Check — FPS Biometric Verification</title>
+<title>FPS ePOS Register — Biometric Lifting Cross-Check</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23065f46'/%3E%3Cpath d='M8 17.5l5.5 5.5L24 11' stroke='white' stroke-width='3.4' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E" />
 <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}" />
 </head>
@@ -12,23 +12,30 @@
 
   <header class="app-header">
     <div class="header-inner">
-      <a class="brand" href="#top" aria-label="ePOS Cross-Check home">
+      <a class="brand" href="#top" aria-label="FPS ePOS Register home">
         <span class="logo" aria-hidden="true">
           <svg viewBox="0 0 32 32" width="22" height="22"><path d="M7 17.5l5.5 5.5L25 10.5" stroke="#fff" stroke-width="3.4" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>
         </span>
         <span class="brand-text">
-          <strong>ePOS Cross-Check</strong>
-          <small>FPS biometric verification &middot; J&amp;K ePOS</small>
+          <strong>FPS ePOS Register</strong>
+          <small>Biometric lifting register &middot; J&amp;K</small>
         </span>
       </a>
       <nav class="header-nav" aria-label="Sections">
         <a href="#inputCard">New check</a>
         <a href="#resultsCol">Results</a>
+        <a href="#howCard">How it works</a>
       </nav>
-      <div class="header-actions">
-        <span class="build-pill" title="Running build">Build {{ app_build }}</span>
-      </div>
+      <button type="button" class="hamburger" id="menuBtn" aria-label="Open menu"
+              aria-expanded="false" aria-controls="mobileMenu">
+        <span></span><span></span><span></span>
+      </button>
     </div>
+    <nav class="mobile-menu" id="mobileMenu" aria-label="Mobile sections" hidden>
+      <a href="#inputCard">New check</a>
+      <a href="#resultsCol">Results</a>
+      <a href="#howCard">How it works</a>
+    </nav>
   </header>
 
   <main class="layout" id="top">
@@ -152,7 +159,7 @@
         <div id="results"></div>
       </section>
 
-      <section class="card welcome-card">
+      <section class="card welcome-card" id="howCard">
         <h2>How it works</h2>
         <ol class="steps">
           <li><strong>Add card numbers</strong><span>Paste them, or upload the PDF/TXT/CSV list — numbers are extracted for you.</span></li>
@@ -165,8 +172,7 @@
   </main>
 
   <footer class="app-footer">
-    <span>Local FPS cross-check tool &middot; live data from epos.jk.gov.in (Food, Civil Supplies &amp; Consumer Affairs Dept., J&amp;K)</span>
-    <span class="footer-build">Build: {{ app_build }}</span>
+    <span><strong>FPS ePOS Register</strong> &middot; Local FPS cross-check tool &middot; live data from epos.jk.gov.in (Food, Civil Supplies &amp; Consumer Affairs Dept., J&amp;K)</span>
   </footer>
 </div>
 <script src="{{ url_for('static', filename='app.js') }}"></script>

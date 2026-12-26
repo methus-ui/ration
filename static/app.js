@@ -65,6 +65,23 @@ document.querySelectorAll('input[name="mode"]').forEach((r) =>
   r.addEventListener("change", syncModeUI)
 );
 syncModeUI();
+
+/* Mobile hamburger menu (visible at <=1100px, where the inline nav hides) */
+const menuBtn = $("menuBtn"), mobileMenu = $("mobileMenu");
+function setMenu(open) {
+  if (!menuBtn || !mobileMenu) return;
+  mobileMenu.hidden = !open;
+  menuBtn.classList.toggle("open", open);
+  menuBtn.setAttribute("aria-expanded", String(open));
+  menuBtn.setAttribute("aria-label", open ? "Close menu" : "Open menu");
+}
+if (menuBtn && mobileMenu) {
+  menuBtn.addEventListener("click", () => setMenu(mobileMenu.hidden));
+  mobileMenu.addEventListener("click", (e) => { if (e.target.closest("a")) setMenu(false); });
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape") setMenu(false); });
+  const mq = window.matchMedia("(max-width: 1100px)");
+  if (mq.addEventListener) mq.addEventListener("change", (e) => { if (!e.matches) setMenu(false); });
+}
 function renderNetBanner(h) {
   const banner = document.getElementById("netBanner");
   if (!banner) return;
