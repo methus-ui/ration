@@ -61,3 +61,10 @@ CMD ["python", "app.py"]
 Then in `render.yaml` change `runtime: python` (and drop `buildCommand`)
 to `runtime: docker`, set `plan: standard` (2 GB), and redeploy.
 The app reads Render's injected `PORT` automatically.
+
+## Fully free hosting (incl. a real always-on VM)
+
+See [HOSTING_FREE.md](HOSTING_FREE.md) — Oracle Cloud Always-Free VM +
+Docker (this repo now ships `Dockerfile`/`docker-compose.yml`) is the
+recommended ₹0 full-hosting path; Render/Hugging Face free tiers are
+compared there too.

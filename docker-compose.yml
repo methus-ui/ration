@@ -1,0 +1,11 @@
+services:
+  app:
+    build: .
+    container_name: fps-epos-register
+    restart: unless-stopped
+    environment:
+      EPOS_BROWSER_HEADLESS: "1"
+    ports:
+      # Host port (default 5000) -> container 5000 (app reads $PORT inside,
+      # unset here, so it uses its default 5000 in the container).
+      - "${HOST_PORT:-5000}:5000"

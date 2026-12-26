@@ -213,3 +213,5 @@ A ready Render Blueprint is in [`render.yaml`](render.yaml) — see
 [DEPLOY_RENDER.md](DEPLOY_RENDER.md) for the step-by-step guide and the
 important caveat that live portal checking from a datacenter may be
 blocked by NIC (the shop-PC run remains the reliable way to check cards).
+For a fully-free always-on VM (Oracle Cloud Always-Free + Docker), see
+[HOSTING_FREE.md](HOSTING_FREE.md).

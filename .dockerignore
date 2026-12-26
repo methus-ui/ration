@@ -1,0 +1,9 @@
+.git
+.venv
+.browser-profile
+__pycache__
+*.pyc
+.pytest_cache
+captcha_*.png
+results.csv
+*.zip
