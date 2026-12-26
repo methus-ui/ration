@@ -228,6 +228,9 @@ function columnLine(r) {
     return `<p class="authline"><span class="ok">✓ Columns OK</span> — ${n} member(s): ${escapeHtml(expected)} (${(r.present_columns || []).length}/${(r.expected_commodities || []).length})</p>`;
   }
   if (r.column_status === "MISSING") {
+    // Only call it NOT DONE when that is the verdict (a No Transaction
+    // card can also be missing columns - it is not a column failure).
+    if (r.verdict !== "NOT_DONE") return "";
     return `<p class="authline"><span class="bad">✗ NOT DONE — column check failed</span> — ${n} member(s) need: ${escapeHtml(expected)}. Missing: ${escapeHtml((r.missing_columns || []).join(", "))}</p>`;
   }
   return `<p class="authline"><span class="mid">⚠ Column mismatch</span> — ${n} member(s) should have exactly: ${escapeHtml(expected)}. Extra: ${escapeHtml((r.extra_columns || []).join(", "))}</p>`;

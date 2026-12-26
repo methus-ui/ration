@@ -236,15 +236,19 @@ def evaluate(parsed: ParsedResult, source: str = "live") -> dict:
             }
         )
 
-    entitled_checks = [c for c in commodities if c["entitled"] is not None]
+    # Zero-quantity entitlement rows (0.000 kg) are shown by the portal
+    # but are not liftable entitlement: 0/0 must not count as a passed
+    # lifting check (card 011000250114 shows Atta/FRice 0.000, no PMF).
+    entitled_checks = [
+        c for c in commodities
+        if c["entitled"] is not None and c["entitled"] > EPS
+    ]
     missing_expected = [
         c["name"] for c in commodities if c["status"] == "NOT_ENTITLED" and c["expected_by_rule"]
     ]
-    extra_entitled = [
-        c["name"] for c in entitled_checks if not c["expected_by_rule"]
-    ]
     # Strict column-shape gate: which required columns does the portal show?
     entitled_names = set(entitlement)
+    extra_entitled = [name for name in entitlement if name not in expected]
     present_columns = [c for c in expected if c in entitled_names]
     missing_columns = list(missing_expected)
     extra_columns = list(extra_entitled)
@@ -291,6 +295,12 @@ def evaluate(parsed: ParsedResult, source: str = "live") -> dict:
     if not parsed.found and member_count == 0 and not entitlement:
         verdict, label = "NOT_FOUND", "Not Found"
         summary = "No member/entitlement record found for this ration card number. Check the number (keep leading zero)."
+    elif not has_transaction and not auth_success and not any_lifted and not auths:
+        # Nothing availed/authenticated this month: the meaningful
+        # verdict is No Transaction, even if the portal entitlement
+        # columns are incomplete or zero (e.g. RC 011000250114).
+        verdict, label = "NO_TRANSACTION", "No Transaction"
+        summary = "Biometric authentication / lifting not done this month - ration not availed yet."
     elif missing_columns and (entitlement or member_count > 0):
         # Strict gate: all columns required by the applicable scheme
         # rule must be shown. Missing a required column => Not Done,
@@ -302,9 +312,6 @@ def evaluate(parsed: ParsedResult, source: str = "live") -> dict:
             f"Missing column(s): {', '.join(missing_columns)}. "
             "This card fails the column check."
         )
-    elif not has_transaction and not auth_success and not any_lifted and not auths:
-        verdict, label = "NO_TRANSACTION", "No Transaction"
-        summary = "Biometric authentication / lifting not done this month - ration not availed yet."
     elif auth_success and all_full and extra_columns:
         # The portal should show exactly the scheme's expected columns.
         # An extra entitled column means the shape is not the expected

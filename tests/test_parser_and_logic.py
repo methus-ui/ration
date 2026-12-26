@@ -289,3 +289,48 @@ def test_aay_inferred_from_saay_column_when_scheme_blank():
     assert result["scheme"] == "AAY"
     assert result["expected_commodities"] == ["Atta", "SAAY Rice", "FRice"]
     assert result["verdict"] == "SUCCESS"
+
+
+def test_no_transaction_beats_column_gate():
+    # Card 011000250114 shape: PHH <=7, 0.000 entitlement rows and no
+    # PMF column, but NO transaction/authentication at all. Verdict must
+    # be No Transaction, not Not Done.
+    members = [Member("1", "Member 1", "01100025011401", "Male", "Active", "seeded", "XXXX")]
+    parsed = ParsedResult(
+        rc_number="011000250114", scheme="PHH", found=True, members=members,
+        entitlement={"Atta": 0.0, "FRice": 0.0},
+        authentications=[], transactions=[],
+    )
+    result = evaluate(parsed, source="live")
+    assert result["verdict"] == "NO_TRANSACTION"
+    assert result["column_status"] == "MISSING"  # data kept; UI hides the line
+
+
+def test_column_gate_still_applies_when_lifting_done():
+    # Same missing-PMF shape, but Bio success + full lifting of the
+    # shown columns: the strict column gate still yields Not Done.
+    members = [Member("1", "Member 1", "01100025011501", "Male", "Active", "seeded", "XXXX")]
+    parsed = ParsedResult(
+        rc_number="011000250115", scheme="PHH", found=True, members=members,
+        entitlement={"Atta": 1.0, "FRice": 20.0},
+        authentications=[AuthRecord("1", "100201300032", "Bio", "Member 1", "100", "Success", "20-12-2026", "1")],
+        transactions=[Transaction("1", "Member 1", "100201300032", "December", "2026",
+                                  "20-12-2026", "Bio", {"Atta": 1.0, "FRice": 20.0})],
+    )
+    result = evaluate(parsed, source="live")
+    assert result["missing_columns"] == ["PMF Rice"]
+    assert result["verdict"] == "NOT_DONE"
+
+
+def test_zero_entitlement_is_not_success():
+    # All-zero entitlement must not become a false Biometric Success.
+    members = [Member("1", "Member 1", "01100025011601", "Male", "Active", "seeded", "XXXX")]
+    parsed = ParsedResult(
+        rc_number="011000250116", scheme="PHH", found=True, members=members,
+        entitlement={"Atta": 0.0, "PMF Rice": 0.0, "FRice": 0.0},
+        authentications=[AuthRecord("1", "100201300032", "Bio", "Member 1", "100", "Success", "20-12-2026", "1")],
+        transactions=[Transaction("1", "Member 1", "100201300032", "December", "2026",
+                                  "20-12-2026", "Bio", {})],
+    )
+    result = evaluate(parsed, source="live")
+    assert result["verdict"] != "SUCCESS"
