@@ -64,6 +64,15 @@ def test_health_timeout_is_slow_or_unreachable():
     assert result["verdict"] == "SLOW_OR_UNREACHABLE"
 
 
+def test_health_ssl_failure_is_tls_blocked():
+    def fake_get(url, timeout=None, headers=None):
+        raise requests.exceptions.SSLError("TLS/SSL connection has been closed (EOF)")
+
+    result = check_site_health(_get=fake_get, _resolve=lambda h: "203.0.113.1",
+                               _connect=_ok_connect)
+    assert result["verdict"] == "TLS_BLOCKED"
+
+
 def test_health_dns_failure():
     def boom(host):
         raise OSError("name resolution failed")

@@ -67,7 +67,7 @@ def check_site_health(base_url: str | None = None, timeout: float = 10.0,
     port = parsed.port or (443 if parsed.scheme == "https" else 80)
     steps: list[dict] = []
     flags = {"dns_fail": False, "tcp_fail": False, "saw_404": False,
-             "saw_5xx": False, "saw_timeout": False, "saw_http": False}
+             "saw_5xx": False, "saw_timeout": False, "saw_http": False, "saw_ssl": False}
     form_url = None
     form_info = None
 
@@ -138,6 +138,8 @@ def check_site_health(base_url: str | None = None, timeout: float = 10.0,
             except Exception as exc:  # noqa: BLE001
                 if "Timeout" in exc.__class__.__name__ or "timed out" in str(exc).lower():
                     flags["saw_timeout"] = True
+                if "SSL" in exc.__class__.__name__ or "SSL" in str(exc):
+                    flags["saw_ssl"] = True
                 responses.append((candidate, exc.__class__.__name__))
         if form_info is None and not any(s["name"] == "HTTPS GET portal page" for s in steps):
             detail = "; ".join(f"{u} -> {code}" for u, code in responses) or "no response"
@@ -206,6 +208,12 @@ def check_site_health(base_url: str | None = None, timeout: float = 10.0,
                     "has changed — send a screenshot of the address bar + page (and the "
                     "Copy-report text below). If the browser opens the form, copy its exact "
                     "URL and send that instead.")
+    elif flags["saw_ssl"] and not flags["saw_http"]:
+        verdict, label = "TLS_BLOCKED", "TLS blocked — connection cut during handshake"
+        guidance = ("TCP connects, but the TLS handshake is cut (SSL error on every variant). "
+                    "A firewall/proxy between this machine and NIC is blocking or intercepting "
+                    "the connection — hosted previews do this; on a PC, try another network "
+                    "and switch off VPN / antivirus HTTPS scanning, then press Check again.")
     elif flags["saw_timeout"]:
         verdict, label = "SLOW_OR_UNREACHABLE", "No answer in time — portal slow/busy"
         guidance = ("The portal did not respond within the health timeout. It is often busy "
