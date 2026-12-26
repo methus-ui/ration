@@ -673,8 +673,8 @@ def test_direct_payloads_shape():
     assert payloads[0] == {"rc_no": "011000250089", "captcha": "123456",
                            "month": "12", "year": "2026"}
     assert payloads[1]["rcNo"] == "011000250089"
-    assert payloads[2]["rcno"] == "011000250089"
-    assert payloads[3]["rc"] == "011000250089"
+    assert any(p.get("rcno") == "011000250089" for p in payloads)
+    assert any(p.get("rc") == "011000250089" for p in payloads)
     assert all(p.get("captcha") == "123456" for p in payloads)
     assert all(p.get("month") == "12" and p.get("year") == "2026" for p in payloads)
 
@@ -763,3 +763,13 @@ def test_page_month_year_uses_today():
     month, year = asyncio.run(_page_month_year(None))
     today = datetime.date.today()
     assert (month, year) == (str(today.month), str(today.year))
+
+
+def test_direct_payloads_numeric_and_fps_variants():
+    from ration_check.browser_client import _direct_payloads
+
+    payloads = _direct_payloads("011000250089", "12", "2026", "100201300032")
+    assert any(p.get("rcNo") == 11000250089 for p in payloads)
+    assert any(p.get("rationCardNo") == "011000250089" for p in payloads)
+    assert any(p.get("fpsId") == "100201300032" and "rc_no" in p for p in payloads)
+    assert any(p.get("fpsId") == "100201300032" and "rcNo" in p for p in payloads)

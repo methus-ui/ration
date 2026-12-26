@@ -263,7 +263,8 @@ def _sdms_endpoint(url: str) -> str:
     return ""
 
 
-def _direct_payloads(rc_number: str, month: str | None, year: str | None) -> list[dict]:
+def _direct_payloads(rc_number: str, month: str | None,
+                     year: str | None, fps_id: str = "") -> list[dict]:
     """JSON payload variants for the sdms submit endpoint.
 
     PC-proven: the DTO requires literal ``captcha`` and numeric
@@ -276,13 +277,24 @@ def _direct_payloads(rc_number: str, month: str | None, year: str | None) -> lis
         my["month"] = month
     if year:
         my["year"] = year
-    return [
+    payloads = [
         {"rc_no": rc_number, "captcha": "123456", **my},
         {"rcNo": rc_number, "captcha": "123456", **my},
         {"rcno": rc_number, "captcha": "123456", **my},
         {"rc": rc_number, "captcha": "123456", **my},
         {"rcNumber": rc_number, "captcha": "123456", **my},
+        {"rationCardNo": rc_number, "captcha": "123456", **my},
+        {"cardNo": rc_number, "captcha": "123456", **my},
     ]
+    if str(rc_number).isdigit():
+        # DTO may bind RC as a number (leading zero dropped).
+        payloads.insert(2, {"rcNo": int(rc_number), "captcha": "123456", **my})
+    if fps_id:
+        payloads.append({"rc_no": rc_number, "captcha": "123456",
+                         "fpsId": fps_id, **my})
+        payloads.append({"rcNo": rc_number, "captcha": "123456",
+                         "fpsId": fps_id, **my})
+    return payloads
 
 
 def _html_fragments(text: str) -> list[str]:
@@ -513,6 +525,17 @@ def _parse_direct_response(text: str, rc_number: str):
     return parsed, ("captcha" if parsed.captcha_error else "notfound")
 
 
+async def _page_fps_id(page) -> str:
+    """FPS Id shown on the form page (for payload variants that need it)."""
+    try:
+        value = await page.evaluate(
+            """() => { const m = document.body.innerText.match(/FPS\\s*Id\\s*:\\s*(\\d+)/i);
+              return m ? m[1] : ''; }""")
+        return str(value or "")
+    except Exception:
+        return ""
+
+
 async def _page_month_year(page):
     """Month/year for the Beneficiary query: the current month.
 
@@ -664,6 +687,7 @@ class BrowserEposClient:
         self._page = pages[0] if pages else await self._context.new_page()
         try:
             self._page.on("response", self._on_response)
+            self._page.on("request", self._on_request)
         except Exception:
             pass
         self._page.set_default_timeout(int(self.timeout * 1000))
@@ -1306,6 +1330,16 @@ class BrowserEposClient:
         return None
 
 
+    def _on_request(self, request):
+        try:
+            if "sdms" in request.url and request.method == "POST":
+                data = request.post_data or ""
+                if data:
+                    self._last_sdms_post = data
+                    print(f"[browser] sdms POSTDATA: {data[:600]}", flush=True)
+        except Exception:
+            pass
+
     def _on_response(self, response):
         try:
             req = response.request
@@ -1354,7 +1388,8 @@ class BrowserEposClient:
         if form.submit_field:
             data[form.submit_field] = form.submit_value
         month, year = await _page_month_year(page)
-        payloads = _direct_payloads(rc_number, month, year)
+        fps_id = await _page_fps_id(page)
+        payloads = _direct_payloads(rc_number, month, year, fps_id)
         print(f"[browser] directpost: month={month} year={year} "
               f"form_fields={sorted(data)[:14]}", flush=True)
         try:
