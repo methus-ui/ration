@@ -342,12 +342,23 @@ def _pick_str(d: dict, needles) -> str:
     return ""
 
 
-def _pick_num(d: dict, needles):
-    raw = _pick_str(d, needles).replace(",", "")
+def _num_from(value):
+    """First number in a value ('1.000 Kg' -> 1.0); None if absent."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return float(value)
+    m = re.search(r"-?\d[\d,]*(?:\.\d+)?", str(value or ""))
+    if not m:
+        return None
     try:
-        return float(raw)
+        return float(m.group(0).replace(",", ""))
     except Exception:
         return None
+
+
+def _pick_num(d: dict, needles):
+    return _num_from(_pick_str(d, needles))
 
 
 def _commodity_from_key(key: str) -> str:
@@ -364,26 +375,36 @@ def _commodity_from_key(key: str) -> str:
 
 
 def _commodities_from_dict(d: dict) -> dict:
-    """{commodity: kg} from {atta: 1}, {attaQty: 1}, or {commodity: Atta, qty: 1}.
+    """{commodity: kg} from {atta: 1}, {attaQty: "1.000 Kg"}, nested
+    {atta: {qty: 1}}, or pair rows {commodity: Atta, qty: 1}.
 
     Quantity-flavoured keys (attaQty, availQty...) win over plain
-    commodity keys (a plain key may hold a zero/flag). The pair-style
-    fallback must never read ids (fpsId!) as quantities.
+    commodity keys. The pair fallback must never read ids (fpsId!)
+    as quantities.
     """
     out: dict[str, float] = {}
     qty_tokens = ("qty", "quantity", "amount", "kg", "avail", "entitl", "lift")
+    flat: list[tuple[str, str, object]] = []  # (own key, effective key, value)
+
+    def _walk(dd: dict, parent_key: str = "") -> None:
+        for k, v in dd.items():
+            if isinstance(v, dict):
+                _walk(v, parent_key or str(k))
+            else:
+                flat.append((str(k), parent_key or str(k), v))
+
+    _walk(d)
     for want_qty in (True, False):
-        for k, v in d.items():
-            canon = _commodity_from_key(str(k))
+        for own_key, eff_key, v in flat:
+            canon = _commodity_from_key(eff_key) or _commodity_from_key(own_key)
             if not canon or canon in out:
                 continue
-            ck = _compact_key(k)
+            ck = _compact_key(eff_key) + _compact_key(own_key)
             if want_qty != any(t in ck for t in qty_tokens):
                 continue
-            try:
-                out[canon] = float(str(v).replace(",", ""))
-            except Exception:
-                continue
+            num = _num_from(v)
+            if num is not None:
+                out[canon] = num
     if not out:
         name_val = _pick_str(d, ("commodityname", "commodity", "itemname", "item"))
         canon = _commodity_from_key(name_val)
@@ -408,11 +429,9 @@ def _commodities_from_dict(d: dict) -> dict:
                     continue
                 if not any(t in ck for t in qty_tokens + ("value",)):
                     continue
-                try:
-                    qty = float(str(v2).replace(",", ""))
+                qty = _num_from(v2)
+                if qty is not None:
                     break
-                except Exception:
-                    continue
         if canon and qty is not None:
             out[canon] = qty
     return out
@@ -526,6 +545,14 @@ def _parse_sdms_json(obj: dict, rc_number: str):
     entitlement: dict[str, float] = {}
     for d in entitlement_dicts:
         entitlement.update(_commodities_from_dict(d))
+    if not entitlement and heading_parts:
+        try:
+            hp = parse_result_html(" ".join(heading_parts),
+                                   rc_number_hint=rc_number)
+            if hp.entitlement:
+                entitlement = dict(hp.entitlement)
+        except Exception:
+            pass
     authentications = []
     for a in auth_dicts:
         authentications.append(AuthRecord(
@@ -1507,8 +1534,23 @@ class BrowserEposClient:
             if outcome == "ok":
                 if not getattr(self, "_sdms_sample_printed", False):
                     self._sdms_sample_printed = True
-                    print(f"[browser] sdms SUCCESS JSON sample (send this): "
-                          f"{text[:8000]}", flush=True)
+                    excerpt = text[:1500]
+                    try:
+                        obj = json.loads(text)
+                        if isinstance(obj, dict):
+                            parts = []
+                            for kk, vv in obj.items():
+                                lk = _compact_key(kk)
+                                if any(n in lk for n in (
+                                        "entitlementlist", "translist",
+                                        "authenticationslist", "memberlist")):
+                                    parts.append(f"{kk}={json.dumps(vv)[:1200]}")
+                            if parts:
+                                excerpt = " | ".join(parts)
+                    except Exception:
+                        pass
+                    print(f"[browser] sdms sample excerpts (send this): "
+                          f"{excerpt}", flush=True)
                 return "ok", parsed
             snippet = " ".join(re.sub(r"<[^>]+>", " ", text).split())[:300]
             if outcome == "unparsed":
