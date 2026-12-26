@@ -587,31 +587,31 @@ def test_run_auto_card_error_does_not_abort_batch(monkeypatch):
     assert job["results"][1]["verdict"] == "SUCCESS"
 
 
-def test_run_auto_nojs_first_succeeds_without_fetching_captcha(monkeypatch):
+def test_run_auto_directpost_first_succeeds_without_fetching_captcha(monkeypatch):
     import app as app_module
 
     seen = []
 
-    class NoJsClient:
+    class DirectPostClient:
         def open_form(self):
             return FormInfo(rc_field="rc_no", captcha_field="captcha")
 
         def fetch_captcha(self):
-            raise AssertionError("nojs success must not fetch the captcha image")
+            raise AssertionError("directpost success must not fetch the captcha image")
 
         def submit(self, rc, text, blind=False, mode="normal"):
             seen.append((text, mode))
             parsed = parse_result_html(_load("sample_result.html"), rc_number_hint=rc)
-            return ("ok", parsed) if mode == "nojs" else ("captcha_failed", parsed)
+            return ("ok", parsed) if mode == "directpost" else ("captcha_failed", parsed)
 
         def close(self):
             pass
 
     monkeypatch.setattr(app_module, "human_delay", lambda s=1.0: None)
-    job = {"client": NoJsClient(), "queue": ["011000250386"], "results": [], "index": 0}
+    job = {"client": DirectPostClient(), "queue": ["011000250386"], "results": [], "index": 0}
     out = app_module._run_auto(job, "random", "1234")
     assert out["done"]
-    assert seen and seen[0][1] == "nojs"  # nojs was the first strategy
+    assert seen and seen[0][1] == "directpost"  # directpost was the first strategy
     assert len(seen[0][0]) == 6 and seen[0][0].isdigit()
     assert job["results"][0]["verdict"] == "SUCCESS"
 
@@ -641,3 +641,17 @@ def test_run_auto_placeholder_has_no_column_gate_noise(monkeypatch):
     assert r["column_status"] == ""
     assert r["missing_columns"] == []
     assert r["expected_commodities"] == []
+
+
+def test_embedded_captcha_candidates():
+    from ration_check.browser_client import _embedded_captcha_candidates
+
+    html = (
+        "<script>var captchaCode = 'Ab3xY9'; var other = 'hello';</script>"
+        "<input name='captcha' value=\"zz42\">"
+    )
+    found = _embedded_captcha_candidates(html)
+    assert "Ab3xY9" in found
+    assert "captcha" not in found
+    assert _embedded_captcha_candidates("<p>nothing here</p>") == []
+    assert _embedded_captcha_candidates("") == []

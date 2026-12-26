@@ -231,6 +231,21 @@ def attr_selector(attr: str, value: str) -> str:
     return f'[{attr}="{escaped}"]'
 
 
+def _embedded_captcha_candidates(html: str) -> list[str]:
+    """Quoted 4-8 char tokens near 'captcha' in page HTML/scripts.
+
+    Diagnostic: some portals embed the expected captcha in a JS
+    variable; if found, the terminal prints them for inspection.
+    """
+    found: list[str] = []
+    for m in re.finditer(r"(?i)captcha", html or ""):
+        snippet = html[max(0, m.start() - 40): m.end() + 120]
+        for tok in re.findall(r"['\"]([A-Za-z0-9]{4,8})['\"]", snippet):
+            if tok.lower() != "captcha" and tok not in found:
+                found.append(tok)
+    return found[:8]
+
+
 class BrowserEposClient:
     """Drives a real Chromium through the same form the HTTP client uses."""
 
@@ -1019,6 +1034,73 @@ class BrowserEposClient:
         except Exception:
             pass
 
+    async def _submit_direct(self, page, form, rc_number: str):
+        """POST the live form via the context request API (no page JS).
+
+        Returns (status, ParsedResult) like _submit. The submitted
+        captcha value is arbitrary: page-JS validation is bypassed,
+        so only a server-side check (if any) can still reject it.
+        """
+        data: dict = {}
+        try:
+            entries = await page.evaluate(
+                """(rcField) => {
+                  const field = rcField ? (document.querySelector('[name="' + rcField + '"]')
+                    || document.getElementById(rcField)) : null;
+                  const f = field ? field.closest('form') : document.querySelector('form');
+                  if (!f) return [];
+                  return [...new FormData(f).entries()];
+                }""", form.rc_field or "")
+            data = dict(entries or [])
+        except Exception:
+            data = dict(form.fields or {})
+        data.update(form.extra_fields or {})
+        if form.rc_field:
+            data[form.rc_field] = rc_number
+        if form.captcha_field:
+            data[form.captcha_field] = "123456"
+        if form.submit_field:
+            data[form.submit_field] = form.submit_value
+        method = (form.method or "POST").upper()
+        try:
+            cands = _embedded_captcha_candidates(await page.content())
+            if cands:
+                print(f"[browser] embedded captcha candidates in page: {cands}",
+                      flush=True)
+        except Exception:
+            pass
+        print(f"[browser] directpost: {method} {form.action_url} "
+              f"fields={sorted(data)[:14]}", flush=True)
+        try:
+            if method == "GET":
+                resp = await self._context.request.get(
+                    form.action_url, params=data,
+                    headers={"Referer": page.url}, timeout=15000)
+            else:
+                resp = await self._context.request.post(
+                    form.action_url, form=data,
+                    headers={"Referer": page.url}, timeout=15000)
+            text = await resp.text()
+            status_code = resp.status
+        except Exception as exc:
+            raise EposError(f"Direct form POST failed: {exc}") from exc
+        parsed = parse_result_html(text, rc_number_hint=rc_number)
+        print(f"[browser] directpost outcome: status={status_code} "
+              f"found={parsed.found} captcha_error={parsed.captcha_error}",
+              flush=True)
+        if parsed.captcha_error:
+            # Refresh the on-page form so a following OCR attempt
+            # screenshots an image matching the current session.
+            try:
+                await page.goto(page.url, wait_until="domcontentloaded",
+                                timeout=8000)
+            except Exception:
+                pass
+            return "captcha_failed", parsed
+        if not parsed.found:
+            return "not_found", parsed
+        return "ok", parsed
+
     def fetch_captcha(self) -> CaptchaChallenge:
         return self._call(self._fetch_captcha())
 
@@ -1080,6 +1162,13 @@ class BrowserEposClient:
                 pass
             print("[browser] blind submit: cookies cleared, submitting "
                   "without a captcha image fetch", flush=True)
+        if mode == "directpost":
+            # Bypass the page's Submit button entirely: on this portal
+            # page JS intercepts the click and blocks wrong captchas
+            # before any POST (PC evidence: input retained, no
+            # navigation, no verify XHR). Serialize the live form and
+            # POST it from the browser context (same cookies/session).
+            return await self._submit_direct(page, form, rc_number)
         if form.rc_field:
             await (await self._field_locator(form.rc_field)).fill(rc_number)
         if form.captcha_field:
@@ -1187,7 +1276,7 @@ class BrowserEposClient:
         if mode == "nojs" and cdp is not None:
             # Fallback: Enter may not submit this form - raw CDP mouse
             # click on the Submit button (locator clicks need JS).
-            if not parsed.found and not parsed.captcha_error:
+            if not parsed.found:
                 try:
                     box = await submit_loc.bounding_box()
                     if box:
