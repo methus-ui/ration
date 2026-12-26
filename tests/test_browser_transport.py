@@ -229,6 +229,20 @@ class _FakePage:
     def on(self, event, handler):
         pass
 
+    def locator(self, selector):
+        class _Loc:
+            @property
+            def first(self):
+                return self
+
+            async def count(self):
+                return 0
+
+            async def click(self):
+                pass
+
+        return _Loc()
+
 
 def _browser_client_with_page(handler):
     client = BrowserEposClient(
@@ -295,3 +309,43 @@ def test_browser_open_form_salvages_form_when_goto_raises():
     client = _browser_client_with_page(handler)
     form = asyncio.run(client._open_form())
     assert form.rc_field == "ctl00_MainContent_txtRCNo"
+
+
+def test_browser_open_form_via_homepage_menu_click():
+    import asyncio
+
+    class MenuPage(_FakePage):
+        def locator(self, selector):
+            page = self
+
+            class _Loc:
+                @property
+                def first(self):
+                    return self
+
+                async def count(self):
+                    return 1 if "Beneficiary" in selector else 0
+
+                async def click(self):
+                    page.url = "https://epos.jk.gov.in/SRC_Trans_Int"
+                    page._html = _load("form_page.html")
+
+            return _Loc()
+
+    def handler(url, page):
+        if url.rstrip("/") == "https://epos.jk.gov.in":
+            return 200, "<html><body>dashboard menu</body></html>"
+        return 404, "<html><body>404 direct</body></html>"
+
+    client = BrowserEposClient(
+        base_url="https://epos.jk.gov.in/SRC_Trans_Int", timeout=5, headless=True)
+    client._page = MenuPage(handler)
+    form = asyncio.run(client._open_form())
+    assert form.rc_field == "ctl00_MainContent_txtRCNo"
+
+
+def test_app_build_helper_returns_nonempty_string():
+    import app as app_module
+
+    build = app_module._app_build()
+    assert isinstance(build, str) and build

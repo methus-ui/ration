@@ -168,6 +168,7 @@ class BrowserEposClient:
         self._page = None
         self._started = False
         self._net_log: list[str] = []  # response/requestfailed diagnostics
+        self.executable: str | None = None  # browser binary actually used
 
     # -- dedicated loop thread -------------------------------------------
     def _ensure_loop(self) -> asyncio.AbstractEventLoop:
@@ -229,6 +230,7 @@ class BrowserEposClient:
         self._pw = await async_playwright().start()
         exe = os.environ.get("EPOS_BROWSER_EXECUTABLE", "").strip() \
             or find_chromium_executable()
+        self.executable = exe or None
         ctx_kwargs: dict = {
             "user_agent": _USER_AGENT,
             "locale": "en-IN",
@@ -368,6 +370,39 @@ class BrowserEposClient:
         self.form_url = url
         return form
 
+    async def _try_homepage_menu(self, attempts: list[str]):
+        """On the homepage: click a Beneficiary Details entry if present."""
+        form = await self._try_discover()
+        if form is not None:
+            return form
+        selectors = [
+            'a:has-text("Beneficiary")',
+            'button:has-text("Beneficiary")',
+            '[role="menuitem"]:has-text("Beneficiary")',
+            "text=/beneficiary/i",
+        ]
+        for sel in selectors:
+            try:
+                loc = self._page.locator(sel)
+                if await loc.count() == 0:
+                    continue
+                await loc.first.click()
+            except Exception as exc:  # noqa: BLE001
+                attempts.append(f"homepage menu '{sel}' -> {exc.__class__.__name__}: {str(exc)[:120]}")
+                continue
+            try:
+                await self._page.wait_for_timeout(1500)
+            except Exception:
+                pass
+            form = await self._try_discover()
+            if form is not None:
+                attempts.append(f"homepage menu '{sel}' -> form opened")
+                return form
+            attempts.append(
+                f"homepage menu '{sel}' -> clicked, landed {self._page.url} (no form)")
+        attempts.append("homepage menu -> no Beneficiary link/form found")
+        return None
+
     async def _open_form(self):
         from urllib.parse import urlparse
 
@@ -380,6 +415,7 @@ class BrowserEposClient:
         # profile going straight to the form URL got 404/errors where the
         # user's warmed-up browser (homepage cookies already set) works.
         # JS on the homepage may set the session/anti-bot cookies.
+        home_ok = False
         if home:
             try:
                 await self._page.goto(home, wait_until="commit", timeout=timeout_ms)
@@ -389,8 +425,17 @@ class BrowserEposClient:
                 except Exception:
                     pass
                 await self._page.wait_for_timeout(1000)
+                home_ok = True
             except Exception as exc:  # noqa: BLE001 - homepage is best-effort
                 attempts.append(f"homepage -> {exc.__class__.__name__}: {str(exc)[:140]}")
+
+        # In-portal navigation: some portals only serve the form after
+        # arriving via their own menu (session established by clicks),
+        # while direct-URL navigation 404s. Try that route first.
+        if home and home_ok:
+            form = await self._try_homepage_menu(attempts)
+            if form is not None:
+                return form
 
         for candidate in candidate_urls(self.base_url):
             goto_kwargs = {"wait_until": "commit", "timeout": timeout_ms}

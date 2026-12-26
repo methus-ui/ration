@@ -167,6 +167,8 @@ def check_site_health(base_url: str | None = None, timeout: float = 10.0,
     if form_info is None and not flags["dns_fail"] and not flags["tcp_fail"]:
         if _browser_factory is not None or _get is None:
             started_b = time.perf_counter()
+            b_exe = None
+            bclient = None
             try:
                 if _browser_factory is not None:
                     bclient = _browser_factory(base_url, max(30.0, timeout))
@@ -193,7 +195,8 @@ def check_site_health(base_url: str | None = None, timeout: float = 10.0,
                         steps.append(_step(
                             "Real browser (Chromium)", "ok",
                             f"Opened the form in Chromium at {burl}; captcha "
-                            f"image captured ({bsize} bytes) where HTTP failed.",
+                            f"image captured ({bsize} bytes) where HTTP failed. "
+                            f"Browser binary: {getattr(bclient, 'executable', None) or 'Playwright bundled Chromium'}.",
                             started_b))
                     finally:
                         try:
@@ -201,10 +204,12 @@ def check_site_health(base_url: str | None = None, timeout: float = 10.0,
                         except Exception:
                             pass
             except Exception as exc:  # noqa: BLE001
+                b_exe = getattr(bclient, "executable", None) if bclient is not None else None
                 detail = " ".join(f"{exc.__class__.__name__}: {exc}".split())
                 steps.append(_step(
                     "Real browser (Chromium)", "fail",
-                    f"Chromium could not open the form ({detail[:1200]}).", started_b))
+                    f"Chromium could not open the form ({detail[:1200]}). "
+                    f"Browser binary: {b_exe or 'Playwright bundled Chromium'}.", started_b))
 
     # 4) Form fields + 5) Captcha image ----------------------------------
     if form_info is not None:

@@ -171,9 +171,33 @@ def _epos_error(exc):
     return jsonify(error=str(exc)), 502
 
 
+def _app_build() -> str:
+    """Short git commit of the running code (shown in the page footer so
+    users can tell whether an update actually took effect)."""
+    try:
+        root = os.path.dirname(os.path.abspath(__file__))
+        with open(os.path.join(root, ".git", "HEAD"), encoding="utf-8") as fh:
+            head = fh.read().strip()
+        if head.startswith("ref:"):
+            ref = head[4:].strip()
+            try:
+                with open(os.path.join(root, ".git", ref), encoding="utf-8") as fh:
+                    return fh.read().strip()[:7] or "unknown"
+            except OSError:
+                packed = os.path.join(root, ".git", "packed-refs")
+                with open(packed, encoding="utf-8") as fh:
+                    for line in fh:
+                        if line.rstrip().endswith(" " + ref):
+                            return line.split()[0][:7]
+                return "unknown"
+        return head[:7] or "unknown"
+    except Exception:
+        return "unknown"
+
+
 @app.get("/")
 def index():
-    return render_template("index.html")
+    return render_template("index.html", app_build=_app_build())
 
 
 _PROBE_CACHE: dict = {"at": 0.0, "reachable": False, "detail": ""}
@@ -272,6 +296,7 @@ def health():
     probe = _probe_epos(force=fresh)
     return jsonify(
         ok=True,
+        app_build=_app_build(),
         ocr_available=ocr_available(),
         epos_url=os.environ.get("EPOS_URL", DEFAULT_URL),
         epos_reachable=probe["reachable"],
