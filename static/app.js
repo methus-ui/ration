@@ -87,9 +87,9 @@ function renderNetBanner(h) {
     banner.innerHTML =
       "<strong>⚠ NIC site did not answer this machine right now</strong> " +
       `(probe: ${escapeHtml(h.epos_probe || "failed")}). ${escapeHtml(h.epos_hint || "")} ` +
-      '<button type="button" class="ghost" id="reprobeBtn" style="padding:4px 10px">↻ Retry check</button>';
-    const btn = document.getElementById("reprobeBtn");
-    if (btn) btn.addEventListener("click", () => loadHealth(true));
+      '<button type="button" class="ghost sitehealth-trigger" style="padding:4px 10px">🏥 Check site health</button>';
+    const btn = banner.querySelector(".sitehealth-trigger");
+    if (btn) btn.addEventListener("click", runSiteHealth);
   } else if (h.epos_reachable === true) {
     banner.hidden = false;
     banner.className = "netbanner ok";
@@ -103,6 +103,61 @@ function loadHealth(fresh) {
   }).catch(() => { els.ocrState.textContent = "unknown"; });
 }
 loadHealth(false);
+
+/* ---- NIC site health (step-by-step diagnostic button) ---- */
+let lastHealthReport = "";
+async function runSiteHealth() {
+  const panel = $("healthPanel"), verdictEl = $("healthVerdict"),
+    stepsEl = $("healthSteps"), guidanceEl = $("healthGuidance"),
+    btn = $("siteHealthBtn"), copyBtn = $("copyHealthBtn");
+  panel.hidden = false;
+  panel.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  btn.disabled = true;
+  const oldLabel = btn.textContent;
+  btn.textContent = "Checking… (up to ~30s if portal is slow)";
+  verdictEl.innerHTML = "Checking portal step by step: DNS → connection → page → form → captcha…";
+  stepsEl.innerHTML = "";
+  guidanceEl.textContent = "";
+  copyBtn.hidden = true;
+  try {
+    const resp = await fetch("/api/site-health");
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) throw new Error(data.error || `Health check failed (${resp.status})`);
+    lastHealthReport = data.report || "";
+    const badgeCls = data.verdict === "HEALTHY" ? "SUCCESS"
+      : (data.verdict === "DEGRADED" ? "MANUAL_CHECK" : "FAILED");
+    verdictEl.innerHTML = `<span class="badge ${badgeCls}" style="margin:0">${escapeHtml(data.verdict_label || data.verdict || "")}</span>`;
+    const icons = { ok: '<span class="ok">✓</span>', fail: '<span class="bad">✗</span>',
+      warn: '<span class="mid">⚠</span>', skip: '<span class="muted">–</span>' };
+    stepsEl.innerHTML = (data.steps || []).map((s) =>
+      `<li>${icons[s.status] || ""} <strong>${escapeHtml(s.name)}</strong> — ${escapeHtml(s.detail)} <span class="ms">(${s.ms}ms)</span></li>`
+    ).join("");
+    guidanceEl.textContent = data.guidance || "";
+    copyBtn.hidden = false;
+    if (data.verdict === "HEALTHY") renderNetBanner({ epos_reachable: true });
+  } catch (e) {
+    verdictEl.textContent = "Health check could not finish: " + e.message;
+  } finally {
+    btn.disabled = false;
+    btn.textContent = oldLabel;
+  }
+}
+$("siteHealthBtn").addEventListener("click", runSiteHealth);
+$("copyHealthBtn").addEventListener("click", async () => {
+  const btn = $("copyHealthBtn");
+  try {
+    await navigator.clipboard.writeText(lastHealthReport);
+  } catch (e) {
+    const ta = document.createElement("textarea");
+    ta.value = lastHealthReport;
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand("copy");
+    ta.remove();
+  }
+  btn.textContent = "Copied ✓";
+  setTimeout(() => { btn.textContent = "Copy report"; }, 2000);
+});
 
 function showError(msg) {
   if (!msg) { els.error.hidden = true; return; }

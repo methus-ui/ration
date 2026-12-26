@@ -35,6 +35,7 @@ from ration_check.extract import extract_from_upload
 from ration_check.logic import ParsedResult, evaluate
 from ration_check.numbers import parse_rc_numbers
 from ration_check.ocr import ocr_available, try_ocr
+from ration_check.site_health import check_site_health
 
 app = Flask(__name__)
 
@@ -254,6 +255,12 @@ def health():
         epos_hint_key=probe["hint_key"],
         epos_hint=probe["hint"],
     )
+
+
+@app.get("/api/site-health")
+def site_health():
+    """Full step-by-step portal diagnostic behind the UI button."""
+    return jsonify(check_site_health())
 
 
 @app.get("/api/download.zip")

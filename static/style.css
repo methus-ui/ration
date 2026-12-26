@@ -47,6 +47,10 @@ a.filebtn { text-decoration: none; display: inline-block; }
   margin-bottom: 6px;
 }
 .netbanner.ok { background: #e6f4ea; color: var(--green); border-color: #a9d6b5; }
+.healthpanel { border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; margin: 10px 0 4px; background: #fdfaf6; }
+.healthpanel h3 { color: var(--brown-dark); font-size: 1rem; }
+#healthSteps { margin: 4px 0 0; padding-left: 22px; line-height: 1.55; font-size: .93rem; }
+#healthSteps .ms { color: var(--muted); font-size: .82rem; }
 .netbanner strong { color: inherit; }
 .card.drag-over { outline: 3px dashed var(--brown-light); outline-offset: -6px; background: #faf3e9; }
 #batchStatus { margin: 2px 0 0; }

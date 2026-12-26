@@ -18,6 +18,15 @@
   <!-- ======================= INPUT ======================= -->
   <section class="card" id="inputCard">
     <div id="netBanner" class="netbanner" hidden></div>
+    <div id="healthPanel" class="healthpanel" hidden>
+      <div class="row" style="justify-content:space-between;margin-top:0">
+        <h3 style="margin:0">🏥 NIC Site Health</h3>
+        <button type="button" class="ghost" id="copyHealthBtn" hidden>Copy report</button>
+      </div>
+      <p id="healthVerdict" style="margin:8px 0 4px"></p>
+      <ol id="healthSteps"></ol>
+      <p id="healthGuidance" class="hint" style="margin:6px 0 0"></p>
+    </div>
     <h2>1. Ration card numbers</h2>
     <p class="hint">Paste numbers (one per line or comma separated), <strong>or upload a whole file</strong> —
        a PDF index like <code>INDEX YARIGUND.pdf</code>, a <code>.txt</code> or a <code>.csv</code> list.
@@ -55,6 +64,7 @@
       <button type="button" class="ghost" id="demoBtn">▶ Preview Demo Results</button>
       <button type="button" class="ghost" id="exportBtn" disabled>⬇ Result CSV</button>
       <button type="button" class="ghost" id="exportXlsxBtn" disabled>⬇ Result Excel</button>
+      <button type="button" class="ghost" id="siteHealthBtn">🏥 Check NIC Site Health</button>
       <a class="filebtn" href="/api/download.zip" title="Download the full app and run it on your PC with run.bat">⬇ Download App (run on your PC)</a>
     </div>
     <p id="errorBox" class="error" hidden></p>
