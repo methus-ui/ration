@@ -47,6 +47,33 @@ def filter_rows(rows: list[dict], filt: str = "all") -> list[dict]:
             if (r.get("verdict") or "MANUAL_CHECK") in verdicts]
 
 
+VALID_VERDICTS = set(VERDICT_TITLES)
+
+
+def apply_overrides(rows: list[dict], overrides: dict | None) -> list[dict]:
+    """Shop-corrected verdicts: {rc_number: verdict} wins permanently.
+
+    Used for downloads/report generation so a manually corrected
+    card (e.g. No Transaction -> Done) is exported under its
+    corrected status, with a note in the summary.
+    """
+    if not overrides:
+        return list(rows or [])
+    out = []
+    for r in rows or []:
+        v = overrides.get(r.get("rc_number") or "")
+        if v in VALID_VERDICTS:
+            r2 = dict(r)
+            r2["verdict"] = v
+            r2["verdict_label"] = VERDICT_TITLES[v]
+            r2["summary"] = (r2.get("summary") or "") + " (Status changed manually by shop.)"
+            r2["manual_override"] = True
+            out.append(r2)
+        else:
+            out.append(r)
+    return out
+
+
 def _esc(value) -> str:
     return _html.escape("" if value is None else str(value), quote=True)
 
@@ -119,10 +146,16 @@ def _card_html(row: dict) -> str:
             "<th>Member ID</th><th>Gender</th><th>Aadhaar</th><th>Status</th>"
             "</tr></thead>"
             f"<tbody>{''.join(member_rows)}</tbody></table></details>")
+    opts = "".join(
+        f'<option value="{v}"{" selected" if v == verdict else ""}>{_esc(t)}</option>'
+        for _k, t, v, _s in SECTIONS)
+    editor = (f'<label class="edit-status">Change status '
+              f'<select class="verdict-editor" data-rc="{_esc(row.get("rc_number"))}">'
+              f"{opts}</select></label>")
     rule = row.get("household_rule") or ""
     return f"""<article class="card">
       <div class="card-head"><span class="rc">{_esc(row.get('rc_number'))}</span>
-        <span class="pill v-{verdict.lower()}">{_esc(title)}</span></div>
+        <span class="pill v-{verdict.lower()}">{_esc(title)}</span>{editor}</div>
       <p class="meta">{_esc(meta)}</p>
       <p class="summary"><strong>{_esc(row.get('summary'))}</strong></p>
       <p class="auth">{_esc(row.get('auth_detail'))}</p>
@@ -175,10 +208,41 @@ td.num,th.num{text-align:right;font-variant-numeric:tabular-nums;white-space:now
 details summary{cursor:pointer;color:#065f46;font-weight:700;font-size:.92rem;padding:6px 0}
 .members td,.members th{font-size:.88rem}
 .empty{color:#5b6b7a;background:#fff;border:1px dashed #c4ced6;border-radius:12px;padding:16px}
-@media print{body{background:#fff}.card{break-inside:avoid;box-shadow:none}}
+.edit-status{font-size:.82rem;color:#5b6b7a;display:flex;gap:6px;align-items:center;font-weight:600}
+.verdict-editor{font:inherit;font-size:.85rem;padding:6px 8px;border:1px solid #c4ced6;border-radius:8px;background:#fff;color:#101c26}
+@media print{body{background:#fff}.card{break-inside:avoid;box-shadow:none}.edit-status{display:none}}
 @media (max-width:620px){.wrap{padding:14px 10px 30px}.pill{margin-left:0}table{font-size:.86rem}}
 """
 
+
+
+_REPORT_SCRIPT = """
+<script>
+(function () {
+  var KEY = "fps-epos-register:report-verdict-overrides:v1";
+  function load() { try { return JSON.parse(localStorage.getItem(KEY) || "{}"); } catch (e) { return {}; } }
+  function save(m) { try { localStorage.setItem(KEY, JSON.stringify(m)); } catch (e) {} }
+  var saved = load();
+  document.querySelectorAll(".verdict-editor").forEach(function (sel) {
+    var rc = sel.getAttribute("data-rc");
+    function apply(v) {
+      var card = sel.closest(".card");
+      if (!card) return;
+      var pill = card.querySelector(".pill");
+      if (pill) {
+        pill.textContent = sel.options[sel.selectedIndex].textContent;
+        pill.className = "pill v-" + v.toLowerCase();
+      }
+    }
+    if (rc && saved[rc]) { sel.value = saved[rc]; apply(saved[rc]); }
+    sel.addEventListener("change", function () {
+      if (rc) { saved[rc] = sel.value; save(saved); }
+      apply(sel.value);
+    });
+  });
+})();
+</script>
+"""
 
 def build_report_html(rows: list[dict], filt: str = "all",
                       generated_at: str | None = None) -> str:
@@ -207,7 +271,7 @@ def build_report_html(rows: list[dict], filt: str = "all",
             f'<section id="sec-{sec_key}"><h2 class="sec-{sec_key}">'
             f"{_esc(title)} ({len(sec_rows)})</h2>"
             f'<p class="sec-sub">{_esc(subtitle)}</p>{cards}</section>')
-    return f"""<!DOCTYPE html>
+    page = f"""<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8" />
@@ -219,7 +283,7 @@ def build_report_html(rows: list[dict], filt: str = "all",
 <div class="wrap">
   <h1>Fair Price Shop — Biometric Cross-Check Report</h1>
   <p class="sub">J&amp;K ePOS (SRC_Trans_Int) · Generated {when} ·
-    Total cards: {len(filtered)}{filter_note}</p>
+    Total cards: {len(filtered)}{filter_note}<br>Shop tip: use <b>Change status</b> on any card to correct it (for example No Transaction to Done). Your change is saved in this browser and stays when you reopen this file.</p>
   <nav class="toc">{''.join(toc)}</nav>
   {''.join(sections_html)}
   <p class="sub">This is a local helper report. Please match with the portal
@@ -228,3 +292,4 @@ def build_report_html(rows: list[dict], filt: str = "all",
 </body>
 </html>
 """
+    return page.replace("</body>", _REPORT_SCRIPT + "\n</body>", 1)

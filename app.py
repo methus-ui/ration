@@ -17,6 +17,7 @@ from __future__ import annotations
 import base64
 import csv
 import io
+import json
 import os
 import secrets
 import threading
@@ -32,7 +33,7 @@ from ration_check.extract import extract_from_upload
 from ration_check.logic import ParsedResult, evaluate
 from ration_check.numbers import parse_rc_numbers
 from ration_check.ocr import ocr_available, try_ocr
-from ration_check.report import build_report_html, filter_rows
+from ration_check.report import apply_overrides, build_report_html, filter_rows
 from ration_check.site_health import check_site_health
 
 app = Flask(__name__)
@@ -597,6 +598,21 @@ def _job_for_export():
     return job, None
 
 
+def _request_overrides() -> dict:
+    """Shop-corrected verdicts sent by the web UI ({rc: verdict})."""
+    raw = request.args.get("overrides") or ""
+    if not raw:
+        return {}
+    try:
+        data = json.loads(raw)
+    except Exception:
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    return {str(k): str(v) for k, v in data.items()
+            if isinstance(k, str) and isinstance(v, str)}
+
+
 def _export_filename(filt: str, ext: str) -> str:
     names = {"success": "done_cards", "pending": "pending_cards",
              "not_done": "not_done_cards", "no_transaction": "no_transaction_cards",
@@ -616,7 +632,7 @@ def export_csv():
         return error
     filt = request.args.get("filter", "all")
     return Response(
-        results_to_csv(filter_rows(job["results"], filt),
+        results_to_csv(filter_rows(apply_overrides(job["results"], _request_overrides()), filt),
                        job.get("source_rows") or None),
         mimetype="text/csv",
         headers={"Content-Disposition":
@@ -631,7 +647,7 @@ def export_xlsx():
         return error
     filt = request.args.get("filter", "all")
     return Response(
-        results_to_xlsx(filter_rows(job["results"], filt),
+        results_to_xlsx(filter_rows(apply_overrides(job["results"], _request_overrides()), filt),
                         job.get("source_rows") or None),
         mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers={"Content-Disposition":
@@ -646,7 +662,7 @@ def export_html():
         return error
     filt = request.args.get("filter", "all")
     return Response(
-        build_report_html(job["results"], filt),
+        build_report_html(apply_overrides(job["results"], _request_overrides()), filt),
         mimetype="text/html; charset=utf-8",
         headers={"Content-Disposition":
                  f"attachment; filename={_export_filename(filt, 'html')}"},

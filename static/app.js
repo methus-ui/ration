@@ -249,6 +249,11 @@ function resultCard(r) {
       <p class="summary"><strong>${escapeHtml(r.summary || "")}</strong></p>
       ${authLine(r, authCls)}
       ${columnLine(r)}
+      <div class="verdict-change"><label>Change status (saved on this device)
+        <select class="verdict-select" data-rc="${escapeHtml(r.rc_number || "")}">
+          <option value="">Auto (portal result)</option>
+          ${VERDICT_ORDER.map((v) => `<option value="${v}"${r.manual_override && r.verdict === v ? " selected" : ""}>${VERDICT_LABELS[v]}</option>`).join("")}
+        </select></label></div>
       ${commRows ? `<div class="tablewrap"><table class="commodities"><tr><th>Commodity</th><th class="num">Entitled (kg)</th><th class="num">Availed (kg)</th><th>Status</th></tr>${commRows}</table></div>` : ""}
       <details><summary>Member &amp; rule details (${escapeHtml(r.household_rule || "")})</summary>
         ${memberList ? `<ol class="members">${memberList}</ol>` : '<p class="hint">No member rows returned.</p>'}
@@ -277,8 +282,38 @@ function escapeHtml(s) {
     ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
 }
 
-function visibleResults() {
-  return results.filter((r) => {
+const OVERRIDE_KEY = "fps-epos-register:verdict-overrides:v1";
+function currentMonthKey() {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+}
+function loadOverrides() {
+  try { return JSON.parse(localStorage.getItem(OVERRIDE_KEY) || "{}"); }
+  catch (e) { return {}; }
+}
+function saveOverrides(m) {
+  try { localStorage.setItem(OVERRIDE_KEY, JSON.stringify(m)); } catch (e) {}
+}
+function withOverride(r) {
+  const o = loadOverrides()[r.rc_number];
+  if (o && o.m === currentMonthKey() && o.v && o.v !== r.verdict) {
+    return { ...r, verdict: o.v, verdict_label: VERDICT_LABELS[o.v] || o.v,
+             summary: (r.summary || "") + " (Status changed manually by shop.)",
+             manual_override: true };
+  }
+  return r;
+}
+function overrideQuery() {
+  const map = {};
+  const all = loadOverrides();
+  Object.entries(all).forEach(([rc, o]) => {
+    if (o && o.m === currentMonthKey() && o.v) map[rc] = o.v;
+  });
+  return Object.keys(map).length
+    ? `&overrides=${encodeURIComponent(JSON.stringify(map))}` : "";
+}
+function visibleResults(rowsList) {
+  return (rowsList || results).filter((r) => {
     if (verdictFilter !== "ALL" && verdictFromResult(r) !== verdictFilter) return false;
     if (!searchText) return true;
     const q = searchText;
@@ -298,13 +333,14 @@ function renderResults() {
   if (els.exportXlsxBtn) els.exportXlsxBtn.disabled = !jobId;
   document.querySelectorAll(".dl-filter").forEach((b) => { b.disabled = !jobId; });
   if (!results.length) return;
+  const rows = results.map(withOverride);
   const counts = {};
-  results.forEach((r) => { const v = verdictFromResult(r); counts[v] = (counts[v] || 0) + 1; });
+  rows.forEach((r) => { const v = verdictFromResult(r); counts[v] = (counts[v] || 0) + 1; });
   els.stats.innerHTML =
     `<button type="button" class="chip ${verdictFilter === "ALL" ? "active" : ""}" data-filter="ALL">All cards <b>${results.length}</b></button>` +
     VERDICT_ORDER.filter((v) => counts[v]).map((v) =>
       `<button type="button" class="chip ${v} ${verdictFilter === v ? "active" : ""}" data-filter="${v}">${VERDICT_LABELS[v]} <b>${counts[v]}</b></button>`).join("");
-  const visible = visibleResults();
+  const visible = visibleResults(rows);
   els.results.innerHTML = visible.length
     ? visible.map(resultCard).join("")
     : '<p class="empty">No cards match this filter.</p>';
@@ -337,6 +373,16 @@ if (els.searchClear) {
   });
 }
 if (els.printBtn) els.printBtn.addEventListener("click", () => window.print());
+els.results.addEventListener("change", (e) => {
+  const sel = e.target.closest(".verdict-select");
+  if (!sel) return;
+  const rc = sel.dataset.rc;
+  const overrides = loadOverrides();
+  if (!sel.value) delete overrides[rc];
+  else overrides[rc] = { v: sel.value, m: currentMonthKey() };
+  saveOverrides(overrides);
+  renderResults();
+});
 
 function showCaptchaStep(data) {
   els.captchaCard.hidden = false;
@@ -516,7 +562,7 @@ els.skipBtn.addEventListener("click", async () => {
 
 async function downloadResult(fmt, filename, filter) {
   if (!jobId) return;
-  const resp = await fetch(`/api/export.${fmt}?job_id=${encodeURIComponent(jobId)}&filter=${encodeURIComponent(filter || "all")}`);
+  const resp = await fetch(`/api/export.${fmt}?job_id=${encodeURIComponent(jobId)}&filter=${encodeURIComponent(filter || "all")}${overrideQuery()}`);
   if (!resp.ok) { showError("Export failed - run a check first."); return; }
   const blob = await resp.blob();
   const a = document.createElement("a");

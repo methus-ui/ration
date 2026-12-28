@@ -76,3 +76,24 @@ def test_export_endpoints_filter_and_html():
     assert "no_transaction_cards.csv" in resp.headers["Content-Disposition"]
     text = resp.get_data(as_text=True)
     assert "011000250004" in text and "011000250001" not in text
+
+
+def test_apply_overrides_changes_verdict_permanently():
+    from ration_check.report import apply_overrides
+
+    rows = apply_overrides(ROWS, {"011000250004": "SUCCESS",
+                                   "011000250002": "BOGUS"})
+    by_rc = {r["rc_number"]: r for r in rows}
+    assert by_rc["011000250004"]["verdict"] == "SUCCESS"
+    assert by_rc["011000250004"]["manual_override"] is True
+    assert "manually by shop" in by_rc["011000250004"]["summary"]
+    assert by_rc["011000250002"]["verdict"] == "PARTIAL"  # bogus ignored
+    # Filtered downloads now see the corrected card under Done.
+    assert "011000250004" in [r["rc_number"] for r in filter_rows(rows, "success")]
+
+
+def test_html_report_has_persistent_status_editor():
+    page = build_report_html(ROWS, "all", generated_at="x")
+    assert "verdict-editor" in page and "Change status" in page
+    assert "report-verdict-overrides" in page  # localStorage key
+    assert "localStorage.setItem" in page

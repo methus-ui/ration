@@ -106,3 +106,11 @@ def test_no_docker_cloud_files_render_only():
                 "HOSTING_FREE.md"):
         assert not os.path.exists(os.path.join(ROOT, rel)), rel
     assert "render.yaml" and os.path.exists(os.path.join(ROOT, "render.yaml"))
+
+
+def test_web_manual_verdict_override_persists():
+    js = _read("static/app.js")
+    assert "verdict-select" in js
+    assert "verdict-overrides:v1" in js and "localStorage" in js
+    assert "overrideQuery" in js
+    assert "currentMonthKey" in js
