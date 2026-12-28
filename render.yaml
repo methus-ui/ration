@@ -1,0 +1,20 @@
+# Render Blueprint — FPS ePOS Register
+# One-click deploy: Render dashboard -> New -> Blueprint -> select this repo.
+# IMPORTANT: while the app lives on the feature branch, `branch` below points
+# there. After PR #1 is merged into main, change it to `main` (here and/or in
+# the Render dashboard service settings).
+services:
+  - type: web
+    name: fps-epos-register
+    runtime: python
+    region: singapore
+    plan: free
+    branch: arena/4434ec3e-ration
+    buildCommand: pip install -r requirements.txt && python -m playwright install chromium
+    startCommand: python app.py
+    healthCheckPath: /api/health
+    envVars:
+      - key: PYTHONUNBUFFERED
+        value: "1"
+      - key: EPOS_BROWSER_HEADLESS
+        value: "1"

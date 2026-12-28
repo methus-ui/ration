@@ -1,0 +1,4 @@
+# Card numbers removed from this sample list.
+# Add one ration card number per line below, or use:
+#   sample_data/demo_30_numbers.txt   (30-number demo/test list)
+#   sample_data/yarigund_ration_numbers.txt  (full 237-card Yarigund list)

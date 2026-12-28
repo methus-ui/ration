@@ -1,0 +1,9 @@
+.venv/
+__pycache__/
+*.pyc
+captcha_*.png
+results.csv
+.pytest_cache/
+
+ration-crosscheck.zip
+.browser-profile/

@@ -1,0 +1,188 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>FPS ePOS Register — Biometric Lifting Cross-Check</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23065f46'/%3E%3Cpath d='M8 17.5l5.5 5.5L24 11' stroke='white' stroke-width='3.4' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E" />
+<link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}" />
+</head>
+<body>
+<div class="page">
+
+  <header class="app-header">
+    <div class="header-inner">
+      <a class="brand" href="#top" aria-label="FPS ePOS Register home">
+        <span class="logo" aria-hidden="true">
+          <svg viewBox="0 0 32 32" width="22" height="22"><path d="M7 17.5l5.5 5.5L25 10.5" stroke="#fff" stroke-width="3.4" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </span>
+        <span class="brand-text">
+          <strong>FPS ePOS Register</strong>
+          <small>Biometric lifting register &middot; J&amp;K</small>
+        </span>
+      </a>
+      <nav class="header-nav" aria-label="Sections">
+        <a href="#inputCard">New check</a>
+        <a href="#resultsCol">Results</a>
+        <a href="#howCard">How it works</a>
+      </nav>
+      <button type="button" class="hamburger" id="menuBtn" aria-label="Open menu"
+              aria-expanded="false" aria-controls="mobileMenu">
+        <span></span><span></span><span></span>
+      </button>
+    </div>
+    <nav class="mobile-menu" id="mobileMenu" aria-label="Mobile sections" hidden>
+      <a href="#inputCard">New check</a>
+      <a href="#resultsCol">Results</a>
+      <a href="#howCard">How it works</a>
+    </nav>
+  </header>
+
+  <main class="layout" id="top">
+
+    <!-- ======================= CONTROLS ======================= -->
+    <div class="col col-controls">
+      <section class="card" id="inputCard">
+        <div id="netBanner" class="netbanner" hidden></div>
+        <div id="healthPanel" class="healthpanel" hidden>
+          <div class="row row-tight">
+            <h3>Service check</h3>
+            <button type="button" class="btn btn-ghost btn-sm" id="copyHealthBtn" hidden>Copy report</button>
+          </div>
+          <p id="healthVerdict" class="health-verdict"></p>
+          <ol id="healthSteps"></ol>
+          <p id="healthGuidance" class="hint"></p>
+        </div>
+
+        <div class="card-head">
+          <span class="step-num">1</span>
+          <div>
+            <h2>Ration card numbers</h2>
+            <p class="hint">Paste numbers (one per line or comma separated), or upload a file — PDF index, TXT or CSV. Numbers are extracted automatically; drag &amp; drop works too. Keep the leading zero.</p>
+          </div>
+        </div>
+        <textarea id="numbers" rows="6" placeholder="011000250386&#10;011000250092&#10;011000250114&#10;..."></textarea>
+        <div class="row">
+          <label class="btn btn-outline filebtn">Upload file (PDF / TXT / CSV)
+            <input type="file" id="fileInput" accept=".pdf,.txt,.csv,application/pdf,text/plain" hidden />
+          </label>
+          <span id="countLabel" class="hint count-label"></span>
+        </div>
+
+        <div class="card-head">
+          <span class="step-num">2</span>
+          <div>
+            <h2>Checking mode</h2>
+            <p class="hint">Auto modes run the whole list in the background; any failed card is marked <strong>Check Manually</strong> and the batch continues.</p>
+          </div>
+        </div>
+        <div class="modes">
+          <label><input type="radio" name="mode" value="random" checked />
+            <span><strong>Auto</strong><small>Whole file, background browser + direct post.</small></span></label>
+          <label><input type="radio" name="mode" value="manual" />
+            <span><strong>Manual captcha</strong><small>You type each portal captcha.</small></span></label>
+          <label><input type="radio" name="mode" value="ocr" />
+            <span><strong>Auto OCR</strong><small>Captcha read automatically (<span id="ocrState">checking…</span>).</small></span></label>
+          <label><input type="radio" name="mode" value="text" />
+            <span><strong>Auto text</strong><small>Fixed captcha text for every card.</small></span></label>
+        </div>
+        <div class="row" id="autoTextRow" hidden>
+          <label for="autoCaptcha">Fixed captcha text (leave 1234 for random 6-digit):</label>
+          <input id="autoCaptcha" value="1234" size="10" />
+        </div>
+        <p class="hint mode-hint" id="modeHint"></p>
+
+        <button type="button" class="btn btn-primary btn-block" id="startBtn">Start check</button>
+        <div class="actions-grid">
+          <button type="button" class="btn btn-outline" id="exportBtn" disabled>Export CSV</button>
+          <button type="button" class="btn btn-outline" id="exportXlsxBtn" disabled>Export Excel</button>
+          <button type="button" class="btn btn-outline actions-wide" id="siteHealthBtn">Check service</button>
+        </div>
+        <p class="dl-title">Download by status</p>
+        <div class="dl-grid">
+          <button type="button" class="btn btn-outline btn-sm dl-filter" data-fmt="csv" data-filter="success" disabled>Done list</button>
+          <button type="button" class="btn btn-outline btn-sm dl-filter" data-fmt="csv" data-filter="pending" disabled>Pending list</button>
+          <button type="button" class="btn btn-outline btn-sm dl-filter" data-fmt="csv" data-filter="not_done" disabled>Not Done list</button>
+          <button type="button" class="btn btn-outline btn-sm dl-filter" data-fmt="csv" data-filter="no_transaction" disabled>No Transaction list</button>
+          <button type="button" class="btn btn-outline btn-sm dl-filter" data-fmt="csv" data-filter="manual_check" disabled>Check Manually list</button>
+          <button type="button" class="btn btn-outline btn-sm dl-filter" id="reportHtmlBtn" data-fmt="html" data-filter="all" disabled>HTML report</button>
+        </div>
+        <p class="hint">Filtered lists download as CSV. The HTML report opens as a tidy page grouped Done / Pending / Not Done / No Transaction, with member details inside each card.</p>
+        <p id="errorBox" class="error" hidden></p>
+        <p class="hint fine-print">Checking runs through a real Chromium browser in the background. If the portal is unreachable from this machine, use <strong>Check service</strong> for the step-by-step diagnosis.</p>
+      </section>
+
+      <section class="card" id="captchaCard" hidden>
+        <div class="card-head">
+          <span class="step-num">!</span>
+          <div>
+            <h2>Captcha verification</h2>
+            <p class="hint"><span id="progressLabel"></span> &middot; <span id="attemptsLabel"></span></p>
+          </div>
+        </div>
+        <div class="progress"><div id="progressBar"></div></div>
+        <p class="captcha-for">RC <span id="currentRc" class="rcbig"></span></p>
+        <div class="captchaRow">
+          <img id="captchaImg" alt="Captcha image from ePOS portal" />
+          <div class="captcha-entry">
+            <label for="captchaInput">Type the captcha exactly as shown</label>
+            <input id="captchaInput" autocomplete="off" placeholder="Enter captcha" />
+            <div class="row">
+              <button type="button" class="btn btn-primary" id="captchaBtn">Submit captcha</button>
+              <button type="button" class="btn btn-outline" id="refreshBtn">New image</button>
+              <button type="button" class="btn btn-outline btn-danger" id="skipBtn">Skip this RC</button>
+            </div>
+            <p id="captchaMsg" class="hint warn"></p>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <!-- ======================= RESULTS ======================= -->
+    <div class="col col-results" id="resultsCol">
+      <section class="card" id="resultsCard" hidden>
+        <div class="card-head card-head-flush">
+          <span class="step-num">3</span>
+          <div>
+            <h2>Results</h2>
+            <p class="hint">Tap a summary tile to filter. Export the finished list from the controls panel.</p>
+          </div>
+          <button type="button" class="btn btn-outline btn-sm print-btn" id="printBtn">Print report</button>
+        </div>
+        <div class="search-box">
+          <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="11" cy="11" r="7"></circle><path d="M20 20l-3.8-3.8"></path></svg>
+          <input id="resultSearch" type="search" placeholder="Search by RC number or member name…" aria-label="Search results" />
+          <button type="button" class="search-clear" id="searchClearBtn" aria-label="Clear search" hidden>&times;</button>
+        </div>
+        <p id="resultCount" class="hint result-count"></p>
+        <div id="batchProgressWrap" hidden>
+          <div class="checking-now">
+            <span class="spinner" id="batchSpinner" aria-hidden="true"></span>
+            <p class="hint" id="batchStatus"></p>
+          </div>
+          <div class="progress progress-anim"><div id="batchBar"></div></div>
+          <p class="hint first-card-note" id="firstCardNote" hidden>First card takes a little longer — opening the portal in the background can take up to a minute. Please wait…</p>
+        </div>
+        <div class="stats" id="stats"></div>
+        <div id="results"></div>
+      </section>
+
+      <section class="card welcome-card" id="howCard">
+        <h2>How it works</h2>
+        <ol class="steps">
+          <li><strong>Add card numbers</strong><span>Paste them, or upload the PDF/TXT/CSV list — numbers are extracted for you.</span></li>
+          <li><strong>Run the check</strong><span>Auto mode verifies every card against the live J&K ePOS portal in the background.</span></li>
+          <li><strong>Review &amp; export</strong><span>Each card shows biometric status and commodity-wise lifting. Download CSV/Excel when done.</span></li>
+        </ol>
+      </section>
+
+          </div>
+  </main>
+
+  <footer class="app-footer">
+    <span><strong>FPS ePOS Register</strong> &middot; Local FPS cross-check tool &middot; live data from epos.jk.gov.in (Food, Civil Supplies &amp; Consumer Affairs Dept., J&amp;K)</span>
+  </footer>
+</div>
+<script src="{{ url_for('static', filename='app.js') }}"></script>
+</body>
+</html>

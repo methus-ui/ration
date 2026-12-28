@@ -1,0 +1,17 @@
+<!DOCTYPE html>
+<!-- Plausible SRC_Trans_Int search form for client-discovery tests.
+     Real field names are discovered at runtime; nothing is hard-coded. -->
+<html><head><title>SMART-PDS</title></head><body>
+<form method="post" action="/SRC_Trans_Int">
+  <input type="hidden" name="__VIEWSTATE" value="abc123" />
+  <table>
+    <tr><td>Ration Card Number</td>
+        <td><input type="text" name="ctl00_MainContent_txtRCNo" id="txtRCNo" /></td></tr>
+    <tr><td>Enter Captcha</td>
+        <td><img src="/captcha_image.aspx" id="imgCaptcha" alt="captcha" />
+            <input type="text" name="ctl00_MainContent_txtCaptcha" id="txtCaptcha" /></td></tr>
+  </table>
+  <input type="submit" name="ctl00_MainContent_btnSubmit" value="Submit" />
+  <input type="button" value="Back" />
+</form>
+</body></html>
